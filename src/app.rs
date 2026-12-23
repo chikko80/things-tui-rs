@@ -36,7 +36,7 @@ pub enum Key {
     Project(String),
     Area(String),
     Search(String),
-    /// The button at the end of the sidebar.
+    /// The button at the bottom of the sidebar.
     LogCompleted,
 }
 
@@ -238,6 +238,8 @@ pub struct Toast {
 #[derive(Default)]
 pub struct Areas {
     pub sidebar: Rect,
+    /// Log Completed, below the sidebar's list.
+    pub button: Rect,
     pub list: Rect,
     pub detail: Rect,
 }
@@ -416,7 +418,7 @@ impl App {
             key: Key::LogCompleted,
             label: "Log Completed".into(),
             count: 0,
-            gap: true,
+            gap: false,
             area: None,
         });
         if let Some(source) = self.sources.iter().find(|s| s.key == self.current) {
@@ -649,6 +651,11 @@ impl App {
         } else if self.areas.detail.contains(at) {
             self.focus = Focus::Detail;
             self.move_cursor(step);
+        } else if self.areas.button.contains(at) {
+            self.focus = Focus::Sidebar;
+            if step == 0 {
+                self.select_source(Key::LogCompleted, true);
+            }
         } else if self.areas.sidebar.contains(at) {
             self.focus = Focus::Sidebar;
             let row = self.sidebar_scroll + (at.y - self.areas.sidebar.y) as usize;
@@ -1265,10 +1272,14 @@ impl App {
 
     // -- drawing helpers ------------------------------------------------------------
 
-    /// The sidebar's lines: a position in `sources`, or `None` for a blank line.
+    /// The lines of the sidebar's list: a position in `sources`, or `None` for a
+    /// blank line. The button isn't in it, it has its own place.
     pub fn sidebar_rows(&self) -> Vec<Option<usize>> {
         let mut rows = Vec::with_capacity(self.sources.len() + 8);
         for n in self.shown_sources() {
+            if self.sources[n].key == Key::LogCompleted {
+                continue;
+            }
             if self.sources[n].gap {
                 rows.push(None);
             }

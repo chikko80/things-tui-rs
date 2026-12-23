@@ -58,7 +58,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `ctrl+r` | Refresh |
 | `?` / `q` | Key help / quit |
 
-**Log Completed**, at the end of the sidebar, moves everything done to the Logbook: press `enter` on it, then `y`.
+**Log Completed**, at the bottom of the sidebar, moves everything done to the Logbook: press `enter` on it, then `y`.
 
 Folded areas stay folded after a restart. They are kept in `~/Library/Application Support/things-tui-rs/folded-areas`.
 

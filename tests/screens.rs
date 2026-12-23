@@ -173,12 +173,17 @@ fn a_folded_area_shows_how_many_projects_it_hides() {
 }
 
 #[test]
-fn log_completed_is_at_the_end_of_the_sidebar() {
+fn log_completed_is_at_the_bottom_of_the_sidebar() {
     let db = Db::new();
     let mut app = app(&db);
     press(&mut app, "hG");
     let lines = screen(&mut app, 110, 40);
-    line(&lines, "Log Completed");
+    // Below it are only the command line and the key hints.
+    assert!(lines[37].starts_with(" ✔  Log Completed"), "{}", lines[37]);
+    // It stays there if the list is too long to fit.
+    press(&mut app, "gg");
+    assert!(screen(&mut app, 110, 14)[11].starts_with(" ✔  Log Completed"));
+    press(&mut app, "G");
     line(&lines, "Press enter to move everything done");
     press(&mut app, "\n");
     let lines = screen(&mut app, 110, 40);

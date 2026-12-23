@@ -74,7 +74,13 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     let list = Rect {
         y: area.y + 5,
-        height: area.height.saturating_sub(5),
+        // Leaves a blank line and the button at the bottom.
+        height: area.height.saturating_sub(7),
+        ..area
+    };
+    let button = Rect {
+        y: area.bottom().saturating_sub(1),
+        height: area.height.min(1),
         ..area
     };
     let rows = app.sidebar_rows();
@@ -87,9 +93,12 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         None => app.sidebar_scroll.min(rows.len().saturating_sub(height)),
     };
     app.areas.sidebar = list;
+    app.areas.button = button;
     let visible = rows.iter().skip(app.sidebar_scroll).take(height);
-    for (y, row) in (list.y..).zip(visible) {
-        let Some(n) = *row else { continue };
+    let listed = (list.y..).zip(visible.copied());
+    let last = app.sources.iter().position(|s| s.key == Key::LogCompleted);
+    for (y, row) in listed.chain([(button.y, last)]) {
+        let Some(n) = row else { continue };
         let source = &app.sources[n];
         let note = match &source.key {
             Key::Area(uuid) if app.folded.contains(uuid) => match app.project_count(uuid) {
@@ -100,12 +109,12 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
             _ => String::new(),
         };
         let entry = style::sidebar_entry(&source.label, &source.key, note, 32);
-        put(buffer, list, list.x, y, entry);
+        put(buffer, area, area.x, y, entry);
         if Some(n) == selected {
             let line = Rect {
                 y,
                 height: 1,
-                ..list
+                ..area
             };
             buffer.set_style(line, selection(app.focus == Focus::Sidebar, SIDEBAR));
         }
