@@ -1,0 +1,1196 @@
+//! What the app shows and how keys change it. Nothing here blocks: lists come
+//! from the in-memory snapshot, and changes are left in `outbox`.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chrono::{Days, NaiveDate};
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::{Position, Rect};
+
+use crate::edits::{self, Edits};
+use crate::groups::{self, Group};
+use crate::keys::{self, Action};
+use crate::model::{Item, Kind, Snapshot, Start, Status, today};
+use crate::style;
+use crate::writes::{self, Change, Target, Write};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Builtin {
+    Inbox,
+    Today,
+    Upcoming,
+    Anytime,
+    Someday,
+    Logbook,
+    Trash,
+}
+
+/// Something the main pane can show.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Key {
+    Builtin(Builtin),
+    Project(String),
+    Area(String),
+    Search(String),
+}
+
+impl Key {
+    /// Where `o` puts a new to-do, or `None` if this list takes none.
+    fn target(&self) -> Option<Target> {
+        Some(match self {
+            Key::Builtin(Builtin::Today) => Target::When("today"),
+            Key::Builtin(Builtin::Anytime) => Target::When("anytime"),
+            Key::Builtin(Builtin::Someday) => Target::When("someday"),
+            Key::Builtin(Builtin::Inbox | Builtin::Upcoming) => Target::Inbox,
+            Key::Project(uuid) | Key::Area(uuid) => Target::List(uuid.clone()),
+            Key::Builtin(Builtin::Logbook | Builtin::Trash) | Key::Search(_) => return None,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Source {
+    pub key: Key,
+    pub label: String,
+    pub count: usize,
+    /// A blank line goes above it in the sidebar.
+    pub gap: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus {
+    Sidebar,
+    List,
+    Detail,
+}
+
+/// One line of the main list. `Item` holds a position in `App::items()` order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListRow {
+    Gap,
+    Heading(usize),
+    Item(usize),
+}
+
+#[derive(Clone, Debug)]
+enum Ask {
+    New,
+    Rename(Item),
+    When(Item),
+    Deadline(Item),
+    Tags(Item),
+    Search,
+    Jump,
+}
+
+/// A line of text being typed.
+#[derive(Clone, Debug, Default)]
+pub struct Field {
+    pub text: String,
+    /// In characters, not bytes.
+    pub cursor: usize,
+}
+
+impl Field {
+    fn new(text: String) -> Self {
+        let cursor = text.chars().count();
+        Self { text, cursor }
+    }
+
+    fn byte(&self, position: usize) -> usize {
+        self.text
+            .char_indices()
+            .nth(position)
+            .map_or(self.text.len(), |(n, _)| n)
+    }
+
+    pub fn before_cursor(&self) -> &str {
+        &self.text[..self.byte(self.cursor)]
+    }
+
+    fn insert(&mut self, text: &str) {
+        let clean: String = text
+            .chars()
+            .map(|c| if c == '\n' || c == '\t' { ' ' } else { c })
+            .filter(|c| !c.is_control())
+            .collect();
+        self.text.insert_str(self.byte(self.cursor), &clean);
+        self.cursor += clean.chars().count();
+    }
+
+    fn delete(&mut self, from: usize, to: usize) {
+        self.text.replace_range(self.byte(from)..self.byte(to), "");
+        self.cursor = from;
+    }
+
+    fn word_start(&self) -> usize {
+        let before: Vec<char> = self.before_cursor().chars().collect();
+        let end = before
+            .iter()
+            .rposition(|c| !c.is_whitespace())
+            .map_or(0, |n| n + 1);
+        before[..end]
+            .iter()
+            .rposition(|c| c.is_whitespace())
+            .map_or(0, |n| n + 1)
+    }
+
+    /// True if the key was used.
+    fn key(&mut self, key: KeyEvent) -> bool {
+        let end = self.text.chars().count();
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            match key.code {
+                KeyCode::Char('a') => self.cursor = 0,
+                KeyCode::Char('e') => self.cursor = end,
+                KeyCode::Char('u') => self.delete(0, self.cursor),
+                KeyCode::Char('k') => self.delete(self.cursor, end),
+                KeyCode::Char('w') => self.delete(self.word_start(), self.cursor),
+                _ => return false,
+            }
+            return true;
+        }
+        match key.code {
+            KeyCode::Char(c) => self.insert(c.encode_utf8(&mut [0; 4])),
+            KeyCode::Backspace if key.modifiers.contains(KeyModifiers::ALT) => {
+                self.delete(self.word_start(), self.cursor)
+            }
+            KeyCode::Backspace if self.cursor > 0 => self.delete(self.cursor - 1, self.cursor),
+            KeyCode::Delete if self.cursor < end => self.delete(self.cursor, self.cursor + 1),
+            KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
+            KeyCode::Right => self.cursor = (self.cursor + 1).min(end),
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => self.cursor = end,
+            _ => return false,
+        }
+        true
+    }
+}
+
+pub struct Prompt {
+    pub question: String,
+    pub placeholder: &'static str,
+    pub field: Field,
+    ask: Ask,
+}
+
+pub struct Destination {
+    pub key: Key,
+    pub name: String,
+    pub area: String,
+}
+
+pub struct MovePicker {
+    pub item: Item,
+    pub filter: Field,
+    pub selected: usize,
+    destinations: Vec<Destination>,
+}
+
+impl MovePicker {
+    pub fn matches(&self) -> Vec<&Destination> {
+        let needle = self.filter.text.to_lowercase();
+        self.destinations
+            .iter()
+            .filter(|d| {
+                format!("{} {}", d.name, d.area)
+                    .to_lowercase()
+                    .contains(&needle)
+            })
+            .collect()
+    }
+}
+
+pub enum Popup {
+    Help,
+    Details { item: Item, scroll: u16 },
+    Move(MovePicker),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Info,
+    Warning,
+    Error,
+}
+
+pub struct Toast {
+    pub text: String,
+    pub level: Level,
+    pub until: Instant,
+}
+
+/// Where things were last drawn, for scrolling and the mouse.
+#[derive(Default)]
+pub struct Areas {
+    pub sidebar: Rect,
+    pub list: Rect,
+    pub detail: Rect,
+}
+
+pub struct App {
+    /// What is shown: `base` with `edits` on top.
+    pub snapshot: Arc<Snapshot>,
+    /// The database as last read.
+    base: Arc<Snapshot>,
+    edits: Edits,
+    pub sources: Vec<Source>,
+    pub current: Key,
+    pub label: String,
+    pub groups: Vec<Group>,
+    pub rows: Vec<ListRow>,
+    /// The selected item, counting items only.
+    pub cursor: usize,
+    pub focus: Focus,
+    pub show_sidebar: bool,
+    pub show_detail: bool,
+    pub pending: Option<char>,
+    pub prompt: Option<Prompt>,
+    pub popup: Option<Popup>,
+    pub toast: Option<Toast>,
+    pub list_scroll: usize,
+    pub sidebar_scroll: usize,
+    pub detail_scroll: u16,
+    pub areas: Areas,
+    pub outbox: Vec<Write>,
+    pub wants_reload: bool,
+    pub quit: bool,
+    /// Nothing has been read yet.
+    pub loading: bool,
+    history: Vec<Key>,
+    /// Items completed or canceled here stay in place until you leave the list.
+    lingering: HashMap<String, Item>,
+    /// A snapshot that arrived while a prompt or pop-up was open.
+    waiting: Option<Arc<Snapshot>>,
+}
+
+impl App {
+    pub fn new(snapshot: Arc<Snapshot>) -> Self {
+        let mut app = Self {
+            base: Arc::clone(&snapshot),
+            edits: Edits::default(),
+            snapshot,
+            sources: Vec::new(),
+            current: Key::Builtin(Builtin::Today),
+            label: "Today".into(),
+            groups: Vec::new(),
+            rows: Vec::new(),
+            cursor: 0,
+            focus: Focus::Sidebar,
+            show_sidebar: true,
+            show_detail: true,
+            pending: None,
+            prompt: None,
+            popup: None,
+            toast: None,
+            list_scroll: 0,
+            sidebar_scroll: 0,
+            detail_scroll: 0,
+            areas: Areas::default(),
+            outbox: Vec::new(),
+            wants_reload: false,
+            quit: false,
+            loading: false,
+            history: Vec::new(),
+            lingering: HashMap::new(),
+            waiting: None,
+        };
+        app.load_sources();
+        app.load_items(false);
+        app
+    }
+
+    // -- data -------------------------------------------------------------------
+
+    /// Show new data, once no prompt or pop-up is in the way.
+    pub fn set_snapshot(&mut self, snapshot: Arc<Snapshot>) {
+        if self.prompt.is_some() || self.popup.is_some() {
+            self.waiting = Some(snapshot);
+            return;
+        }
+        self.waiting = None;
+        self.loading = false;
+        self.base = snapshot;
+        self.rebuild();
+    }
+
+    /// Lay the recent changes over the database and show the result.
+    fn rebuild(&mut self) {
+        let (snapshot, arrived) = self.edits.overlay(&self.base, Instant::now());
+        self.snapshot = snapshot;
+        // A new to-do now has its real ID: keep it selected.
+        for item in self.groups.iter_mut().flat_map(|g| &mut g.items) {
+            if let Some(real) = arrived.get(&item.uuid) {
+                item.uuid = real.clone();
+            }
+        }
+        self.load_sources();
+        self.load_items(true);
+    }
+
+    /// A change didn't reach Things: go back to what the database says.
+    pub fn write_failed(&mut self, error: String) {
+        self.edits.clear();
+        self.lingering.clear();
+        self.rebuild();
+        self.notify(Level::Error, error);
+    }
+
+    fn apply_waiting(&mut self) {
+        if let Some(snapshot) = self.waiting.take() {
+            self.set_snapshot(snapshot);
+        }
+    }
+
+    /// Built-in lists, then projects without an area, then each area with its projects.
+    fn load_sources(&mut self) {
+        use Builtin::*;
+        let snapshot = Arc::clone(&self.snapshot);
+        let inbox = snapshot.inbox().len();
+        let open = |items: Vec<Item>| items.iter().filter(|i| i.status == Status::Open).count();
+        let today = open(snapshot.today());
+        let builtins = [
+            (Inbox, "Inbox", inbox, false),
+            (Today, "Today", today, true),
+            (Upcoming, "Upcoming", 0, false),
+            (Anytime, "Anytime", 0, false),
+            (Someday, "Someday", 0, false),
+            (Logbook, "Logbook", 0, true),
+            (Trash, "Trash", 0, false),
+        ];
+        self.sources = builtins
+            .map(|(list, label, count, gap)| Source {
+                key: Key::Builtin(list),
+                label: label.into(),
+                count,
+                gap,
+            })
+            .into();
+        let project = |p: &Item, gap| Source {
+            key: Key::Project(p.uuid.clone()),
+            label: p.title.clone(),
+            count: 0,
+            gap,
+        };
+        for (n, p) in snapshot.projects().filter(|p| p.area.is_none()).enumerate() {
+            self.sources.push(project(p, n == 0));
+        }
+        for area in &snapshot.areas {
+            self.sources.push(Source {
+                key: Key::Area(area.uuid.clone()),
+                label: area.title.clone(),
+                count: 0,
+                gap: true,
+            });
+            let inside = |p: &&Item| p.area.as_ref().is_some_and(|a| a.uuid == area.uuid);
+            for p in snapshot.projects().filter(inside) {
+                self.sources.push(project(p, false));
+            }
+        }
+        if let Some(source) = self.sources.iter().find(|s| s.key == self.current) {
+            self.label = source.label.clone();
+        }
+    }
+
+    fn fetch(&self) -> Vec<Group> {
+        let s = &self.snapshot;
+        match &self.current {
+            Key::Builtin(Builtin::Inbox) => groups::single(s.inbox()),
+            Key::Builtin(Builtin::Today) => groups::today_and_evening(s.today()),
+            Key::Builtin(Builtin::Upcoming) => groups::by_start_date(s.upcoming()),
+            Key::Builtin(Builtin::Anytime) => groups::by_location(s.anytime()),
+            Key::Builtin(Builtin::Someday) => groups::by_location(s.someday()),
+            Key::Builtin(Builtin::Logbook) => groups::by_stop_date(s.logbook()),
+            Key::Builtin(Builtin::Trash) => groups::single(s.trash()),
+            Key::Project(uuid) => groups::by_heading(s.project_todos(uuid)),
+            Key::Area(uuid) => groups::single(s.area_items(uuid)),
+            Key::Search(query) => groups::by_location(s.search(query)),
+        }
+    }
+
+    fn load_items(&mut self, keep_cursor: bool) {
+        let selected = self.selected().map(|i| i.uuid.clone());
+        let previous = std::mem::take(&mut self.groups);
+        self.groups = self.fetch();
+        self.merge_lingering(&previous);
+        self.layout_rows();
+        let last = self.items().count().saturating_sub(1);
+        self.cursor = if keep_cursor {
+            self.items()
+                .position(|i| Some(&i.uuid) == selected.as_ref())
+                .unwrap_or(self.cursor.min(last))
+        } else {
+            self.list_scroll = 0;
+            self.detail_scroll = 0;
+            0
+        };
+    }
+
+    /// Put items completed or canceled here back where they were, if they left
+    /// the list: after their nearest earlier neighbour that is still in it.
+    fn merge_lingering(&mut self, previous: &[Group]) {
+        for old in previous {
+            for (n, item) in old.items.iter().enumerate() {
+                let Some(kept) = self.lingering.get(&item.uuid) else {
+                    continue;
+                };
+                if self.items().any(|i| i.uuid == item.uuid) {
+                    continue;
+                }
+                let kept = kept.clone();
+                let at = match self.groups.iter().position(|g| g.label == old.label) {
+                    Some(at) => at,
+                    None => {
+                        self.groups.push(Group {
+                            label: old.label.clone(),
+                            items: Vec::new(),
+                        });
+                        self.groups.len() - 1
+                    }
+                };
+                let items = &mut self.groups[at].items;
+                let position = old.items[..n]
+                    .iter()
+                    .rev()
+                    .find_map(|before| items.iter().position(|i| i.uuid == before.uuid))
+                    .map_or(0, |p| p + 1);
+                items.insert(position, kept);
+            }
+        }
+    }
+
+    fn layout_rows(&mut self) {
+        self.rows.clear();
+        let mut item = 0;
+        for (n, group) in self.groups.iter().enumerate() {
+            if group.items.is_empty() {
+                continue;
+            }
+            if group.label.is_some() {
+                if !self.rows.is_empty() {
+                    self.rows.push(ListRow::Gap);
+                }
+                self.rows.push(ListRow::Heading(n));
+            }
+            for _ in &group.items {
+                self.rows.push(ListRow::Item(item));
+                item += 1;
+            }
+        }
+    }
+
+    pub fn items(&self) -> impl Iterator<Item = &Item> {
+        self.groups.iter().flat_map(|g| &g.items)
+    }
+
+    pub fn selected(&self) -> Option<&Item> {
+        self.items().nth(self.cursor)
+    }
+
+    pub fn open_count(&self) -> usize {
+        self.items().filter(|i| i.status == Status::Open).count()
+    }
+
+    pub fn cursor_row(&self) -> usize {
+        self.rows
+            .iter()
+            .position(|r| *r == ListRow::Item(self.cursor))
+            .unwrap_or(0)
+    }
+
+    pub fn source_index(&self) -> Option<usize> {
+        self.sources.iter().position(|s| s.key == self.current)
+    }
+
+    fn select_source(&mut self, key: Key, remember: bool) {
+        if key != self.current {
+            if remember {
+                self.history.push(self.current.clone());
+            }
+            self.lingering.clear();
+        }
+        self.label = match &key {
+            Key::Search(query) => format!("Search: {query}"),
+            _ => self
+                .sources
+                .iter()
+                .find(|s| s.key == key)
+                .map(|s| s.label.clone())
+                .unwrap_or_default(),
+        };
+        self.current = key;
+        self.load_items(false);
+    }
+
+    fn has_source(&self, key: &Key) -> bool {
+        matches!(key, Key::Search(_)) || self.sources.iter().any(|s| s.key == *key)
+    }
+
+    // -- notifications ------------------------------------------------------------
+
+    pub fn notify(&mut self, level: Level, text: impl Into<String>) {
+        let seconds = if level == Level::Info { 2 } else { 6 };
+        self.toast = Some(Toast {
+            text: text.into(),
+            level,
+            until: Instant::now() + Duration::from_secs(seconds),
+        });
+    }
+
+    /// Drop an expired notification. True if there was one.
+    pub fn expire_toast(&mut self) -> bool {
+        let expired = self
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.until <= Instant::now());
+        if expired {
+            self.toast = None;
+        }
+        expired
+    }
+
+    // -- events -------------------------------------------------------------------
+
+    /// True if the screen may have changed.
+    pub fn handle(&mut self, event: Event) -> bool {
+        match event {
+            Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
+            Event::Paste(text) => self.paste(&text),
+            Event::Mouse(mouse) => return self.mouse(mouse),
+            Event::Resize(..) => {}
+            _ => return false,
+        }
+        true
+    }
+
+    fn key(&mut self, key: KeyEvent) {
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.quit = true;
+        } else if self.prompt.is_some() {
+            self.prompt_key(key);
+        } else if self.popup.is_some() {
+            self.popup_key(key);
+        } else if let Some(first) = self.pending.take() {
+            // An unknown second key cancels the sequence and does nothing else.
+            let plain = !key.modifiers.contains(KeyModifiers::CONTROL);
+            if let Some((_, _, action)) = keys::sequence(first)
+                .iter()
+                .find(|(c, _, _)| plain && key.code == KeyCode::Char(*c))
+            {
+                self.act(*action);
+            }
+        } else if let Some(action) = keys::action(key) {
+            self.act(action);
+        }
+    }
+
+    fn paste(&mut self, text: &str) {
+        if let Some(prompt) = &mut self.prompt {
+            prompt.field.insert(text);
+        } else if let Some(Popup::Move(picker)) = &mut self.popup {
+            picker.filter.insert(text);
+            picker.selected = 0;
+        }
+    }
+
+    fn mouse(&mut self, mouse: MouseEvent) -> bool {
+        if self.prompt.is_some() || self.popup.is_some() {
+            return false;
+        }
+        let at = Position::new(mouse.column, mouse.row);
+        let step = match mouse.kind {
+            MouseEventKind::ScrollDown => 1,
+            MouseEventKind::ScrollUp => -1,
+            MouseEventKind::Down(MouseButton::Left) => 0,
+            _ => return false,
+        };
+        self.pending = None;
+        if self.areas.list.contains(at) {
+            self.focus = Focus::List;
+            let row = self.list_scroll + (at.y - self.areas.list.y) as usize;
+            if step != 0 {
+                self.move_cursor(step);
+            } else if let Some(ListRow::Item(n)) = self.rows.get(row) {
+                self.set_cursor(*n);
+            }
+        } else if self.areas.detail.contains(at) {
+            self.focus = Focus::Detail;
+            self.move_cursor(step);
+        } else if self.areas.sidebar.contains(at) {
+            self.focus = Focus::Sidebar;
+            let row = self.sidebar_scroll + (at.y - self.areas.sidebar.y) as usize;
+            if step != 0 {
+                self.move_cursor(step);
+            } else if let Some(Some(n)) = self.sidebar_rows().get(row) {
+                self.select_source(self.sources[*n].key.clone(), true);
+            }
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn popup_key(&mut self, key: KeyEvent) {
+        let close = match (&mut self.popup, key.code) {
+            (Some(Popup::Help), KeyCode::Char('?' | 'q') | KeyCode::Esc) => true,
+            (Some(Popup::Details { scroll, .. }), code) => match code {
+                KeyCode::Char('j') | KeyCode::Down => {
+                    *scroll = scroll.saturating_add(1);
+                    false
+                }
+                KeyCode::Char('k') | KeyCode::Up => {
+                    *scroll = scroll.saturating_sub(1);
+                    false
+                }
+                KeyCode::Char('K' | 'q') | KeyCode::Enter | KeyCode::Esc => true,
+                _ => false,
+            },
+            (Some(Popup::Move(picker)), code) => match code {
+                KeyCode::Esc => true,
+                KeyCode::Down => {
+                    let last = picker.matches().len().saturating_sub(1);
+                    picker.selected = (picker.selected + 1).min(last);
+                    false
+                }
+                KeyCode::Up => {
+                    picker.selected = picker.selected.saturating_sub(1);
+                    false
+                }
+                KeyCode::Enter => return self.finish_move(),
+                _ => {
+                    if picker.filter.key(key) {
+                        picker.selected = 0;
+                    }
+                    false
+                }
+            },
+            _ => false,
+        };
+        if close {
+            self.popup = None;
+            self.apply_waiting();
+        }
+    }
+
+    fn prompt_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.prompt = None;
+                self.apply_waiting();
+            }
+            KeyCode::Enter => {
+                if let Some(prompt) = self.prompt.take() {
+                    self.answer(prompt.ask, prompt.field.text.trim().to_string());
+                    self.apply_waiting();
+                }
+            }
+            _ => {
+                if let Some(prompt) = &mut self.prompt {
+                    prompt.field.key(key);
+                }
+            }
+        }
+    }
+
+    fn act(&mut self, action: Action) {
+        match action {
+            Action::Cursor(step) => self.move_cursor(step),
+            Action::HalfPage(direction) => self.half_page(direction),
+            Action::Top => self.edge(true),
+            Action::Bottom => self.edge(false),
+            Action::PaneLeft => {
+                self.show_sidebar = true;
+                self.focus = Focus::Sidebar;
+            }
+            Action::PaneRight => self.pane_right(),
+            Action::NextPane => self.next_pane(),
+            Action::Go(list) => self.select_source(Key::Builtin(list), true),
+            Action::Jump => self.ask(Ask::Jump, "Go to list, project or area", ""),
+            Action::Parent => self.show_parent(),
+            Action::Back => self.go_back(),
+            Action::Enter if self.focus == Focus::List => self.enter(),
+            Action::Enter => {}
+            Action::OpenInThings => self.open_in_things(),
+            Action::Search => self.ask(Ask::Search, "Find to-dos", ""),
+            Action::New => self.new_todo(),
+            Action::Rename => self.rename(),
+            Action::Complete => self.complete(),
+            Action::Cancel => self.cancel(),
+            Action::Delete => {
+                if let Some(item) = self.editable() {
+                    if item.trashed {
+                        return self.notify(Level::Warning, "It's already in the Trash");
+                    }
+                    let message = format!("Moved '{}' to the Trash", item.title);
+                    self.change(&item, Change::Trash, message);
+                }
+            }
+            Action::Duplicate => {
+                if let Some(item) = self.editable() {
+                    let message = format!("Duplicated '{}'", item.title);
+                    self.change(&item, Change::Duplicate, message);
+                }
+            }
+            Action::Move => self.open_move(),
+            Action::Tags => self.edit_tags(),
+            Action::Schedule(when) => self.schedule(when),
+            Action::PickDate => self.pick_date(),
+            Action::ShiftStart(days) => self.shift_start(days),
+            Action::Deadline => self.edit_deadline(),
+            Action::ShiftDeadline(days) => {
+                if let Some(item) = self.editable() {
+                    let day = shifted(item.deadline, days);
+                    self.set_deadline(&item, day);
+                }
+            }
+            Action::Details => {
+                if let Some(item) = self.selected().cloned() {
+                    self.popup = Some(Popup::Details { item, scroll: 0 });
+                }
+            }
+            Action::ToggleDetails => {
+                self.show_detail = !self.show_detail;
+                if self.focus == Focus::Detail {
+                    self.focus = Focus::List;
+                }
+            }
+            Action::ToggleSidebar => {
+                self.show_sidebar = !self.show_sidebar;
+                if !self.show_sidebar {
+                    self.focus = Focus::List;
+                }
+            }
+            Action::Refresh => self.wants_reload = true,
+            Action::Help => self.popup = Some(Popup::Help),
+            Action::Quit => self.quit = true,
+            Action::Sequence(first) => self.pending = Some(first),
+        }
+    }
+
+    // -- moving around --------------------------------------------------------------
+
+    fn set_cursor(&mut self, position: usize) {
+        self.cursor = position.min(self.items().count().saturating_sub(1));
+        self.detail_scroll = 0;
+    }
+
+    fn move_cursor(&mut self, step: i32) {
+        match self.focus {
+            Focus::List => self.set_cursor(self.cursor.saturating_add_signed(step as isize)),
+            Focus::Sidebar => self.move_source(step as isize),
+            Focus::Detail => {
+                self.detail_scroll = self.detail_scroll.saturating_add_signed(step as i16)
+            }
+        }
+    }
+
+    fn move_source(&mut self, step: isize) {
+        let last = self.sources.len() - 1;
+        let to = match self.source_index() {
+            Some(n) => n.saturating_add_signed(step).min(last),
+            None => 0,
+        };
+        if Some(to) != self.source_index() {
+            self.select_source(self.sources[to].key.clone(), true);
+        }
+    }
+
+    fn half_page(&mut self, direction: i32) {
+        let height = match self.focus {
+            Focus::Sidebar => self.areas.sidebar.height,
+            Focus::List => self.areas.list.height,
+            Focus::Detail => self.areas.detail.height,
+        };
+        let step = direction * (height / 2).max(1) as i32;
+        if self.focus != Focus::List {
+            return self.move_cursor(step);
+        }
+        // Headings take up space too, so step by rows and then find an item.
+        let target = self
+            .cursor_row()
+            .saturating_add_signed(step as isize)
+            .min(self.rows.len().saturating_sub(1));
+        let item = |row: &ListRow| match row {
+            ListRow::Item(n) => Some(*n),
+            _ => None,
+        };
+        let forward = || self.rows.get(target..)?.iter().find_map(item);
+        let backward = || self.rows.get(..=target)?.iter().rev().find_map(item);
+        let found = if step > 0 {
+            forward().or_else(backward)
+        } else {
+            backward().or_else(forward)
+        };
+        if let Some(n) = found {
+            self.set_cursor(n);
+        }
+    }
+
+    fn edge(&mut self, top: bool) {
+        match self.focus {
+            Focus::List => self.set_cursor(if top { 0 } else { usize::MAX }),
+            Focus::Sidebar => self.move_source(if top { isize::MIN } else { isize::MAX }),
+            Focus::Detail => self.detail_scroll = if top { 0 } else { u16::MAX },
+        }
+    }
+
+    fn pane_right(&mut self) {
+        if self.focus != Focus::List {
+            self.focus = Focus::List;
+        } else if self.selected().is_some_and(|i| i.kind == Kind::Project) {
+            self.enter();
+        }
+    }
+
+    fn next_pane(&mut self) {
+        self.focus = match self.focus {
+            Focus::Sidebar => Focus::List,
+            Focus::List if self.show_detail => Focus::Detail,
+            _ if self.show_sidebar => Focus::Sidebar,
+            _ => Focus::List,
+        };
+    }
+
+    fn go_back(&mut self) {
+        while let Some(key) = self.history.pop() {
+            if self.has_source(&key) {
+                return self.select_source(key, false);
+            }
+        }
+    }
+
+    /// Open a project, or rename a to-do.
+    fn enter(&mut self) {
+        let Some(item) = self.selected() else { return };
+        let key = Key::Project(item.uuid.clone());
+        if item.kind == Kind::Project && self.has_source(&key) && key != self.current {
+            self.select_source(key, true);
+        } else if item.kind != Kind::Heading {
+            self.rename();
+        }
+    }
+
+    fn show_parent(&mut self) {
+        let Some(item) = self.selected() else { return };
+        let uuid = item.uuid.clone();
+        let key = match (item.project_uuid(), &item.area, item.start) {
+            (Some(project), _, _) => Key::Project(project.into()),
+            (None, Some(area), _) => Key::Area(area.uuid.clone()),
+            (None, None, Start::Inbox) => Key::Builtin(Builtin::Inbox),
+            (None, None, Start::Anytime) => Key::Builtin(Builtin::Anytime),
+            (None, None, Start::Someday) => Key::Builtin(Builtin::Someday),
+        };
+        if !self.has_source(&key) {
+            return self.notify(Level::Warning, "No parent list to show");
+        }
+        self.select_source(key, true);
+        let position = self.items().position(|i| i.uuid == uuid);
+        self.set_cursor(position.unwrap_or(0));
+    }
+
+    fn jump(&mut self, text: &str) {
+        let needle = text.to_lowercase();
+        let find = |test: fn(&str, &str) -> bool| {
+            self.sources
+                .iter()
+                .find(|s| test(&s.label.to_lowercase(), &needle))
+        };
+        let found =
+            find(|label, n| label.starts_with(n)).or_else(|| find(|label, n| label.contains(n)));
+        match found.map(|s| s.key.clone()) {
+            Some(key) => {
+                self.select_source(key, true);
+                self.focus = Focus::List;
+            }
+            None => self.notify(Level::Warning, format!("No list matches '{text}'")),
+        }
+    }
+
+    fn open_in_things(&mut self) {
+        if self.still_saving() {
+            return;
+        }
+        let url = match (self.selected(), &self.current) {
+            (Some(item), _) => writes::show(&item.uuid),
+            (None, Key::Search(query)) => writes::search(query),
+            (None, Key::Project(uuid) | Key::Area(uuid)) => writes::show(uuid),
+            (None, Key::Builtin(_)) => writes::show(&self.label.to_lowercase()),
+        };
+        self.outbox.push(Write::Url(url));
+    }
+
+    // -- changes --------------------------------------------------------------------
+
+    /// Things hasn't told us the ID of a to-do that was only just added.
+    fn still_saving(&mut self) -> bool {
+        let new = self.selected().is_some_and(|i| edits::is_new(&i.uuid));
+        if new {
+            self.notify(Level::Warning, "Things is still saving this, try again");
+        }
+        new
+    }
+
+    fn editable(&mut self) -> Option<Item> {
+        if self.still_saving() {
+            return None;
+        }
+        let item = self.selected()?.clone();
+        if item.kind == Kind::Heading {
+            self.notify(
+                Level::Warning,
+                "Only to-dos and projects can be changed this way",
+            );
+            return None;
+        }
+        Some(item)
+    }
+
+    /// Queue a change and show it straight away.
+    fn change(&mut self, item: &Item, change: Change, message: String) {
+        self.change_and(item, change, message, false);
+    }
+
+    /// `stay` keeps the item in this list even if it no longer belongs there.
+    fn change_and(&mut self, item: &Item, change: Change, message: String, stay: bool) {
+        let write = match writes::update(&self.snapshot, item, &change) {
+            Ok(write) => write,
+            Err(e) => return self.notify(Level::Error, e),
+        };
+        self.outbox.push(write);
+        self.notify(Level::Info, message);
+        let mut changed = item.clone();
+        edits::apply(&self.base, &mut changed, &change);
+        if stay || (changed.status != Status::Open && !changed.trashed) {
+            self.lingering.insert(item.uuid.clone(), changed);
+        } else {
+            self.lingering.remove(&item.uuid);
+        }
+        self.edits.change(&item.uuid, change, Instant::now());
+        self.rebuild();
+    }
+
+    fn complete(&mut self) {
+        let Some(item) = self.editable() else { return };
+        let reopen = item.status == Status::Completed;
+        let verb = if reopen { "Reopened" } else { "Completed" };
+        let message = format!("{verb} '{}'", item.title);
+        self.change(&item, Change::Completed(!reopen), message);
+    }
+
+    fn cancel(&mut self) {
+        let Some(item) = self.editable() else { return };
+        let message = format!("Canceled '{}'", item.title);
+        self.change(&item, Change::Canceled, message);
+    }
+
+    fn schedule(&mut self, when: &str) {
+        let Some(item) = self.editable() else { return };
+        let label = match when {
+            "today" => "Today",
+            "evening" => "This Evening",
+            "anytime" => "Anytime",
+            _ => "Someday",
+        };
+        let message = format!("Moved '{}' to {label}", item.title);
+        self.change(&item, Change::When(when.into()), message);
+    }
+
+    fn shift_start(&mut self, days: i64) {
+        let Some(item) = self.editable() else { return };
+        let day = shifted(item.start_date, days).max(today());
+        let when = if day == today() {
+            "today".into()
+        } else {
+            day.to_string()
+        };
+        // It stays put, so pressing the key again moves the same item.
+        self.change_and(&item, Change::When(when), format!("Start date {day}"), true);
+    }
+
+    fn set_deadline(&mut self, item: &Item, day: NaiveDate) {
+        let message = format!("Deadline {day}");
+        self.change(item, Change::Deadline(day.to_string()), message);
+    }
+
+    fn open_move(&mut self) {
+        let Some(item) = self.editable() else { return };
+        if item.kind != Kind::Todo {
+            return self.notify(Level::Warning, "Only to-dos can be moved this way");
+        }
+        let mut destinations: Vec<Destination> = self
+            .snapshot
+            .areas
+            .iter()
+            .map(|a| Destination {
+                key: Key::Area(a.uuid.clone()),
+                name: a.title.clone(),
+                area: String::new(),
+            })
+            .collect();
+        destinations.extend(self.snapshot.projects().map(|p| {
+            let area = p.area.as_ref().map(|a| a.title.clone());
+            Destination {
+                key: Key::Project(p.uuid.clone()),
+                name: p.title.clone(),
+                area: area.unwrap_or_default(),
+            }
+        }));
+        self.popup = Some(Popup::Move(MovePicker {
+            item,
+            filter: Field::default(),
+            selected: 0,
+            destinations,
+        }));
+    }
+
+    fn finish_move(&mut self) {
+        let Some(Popup::Move(picker)) = &self.popup else {
+            return;
+        };
+        let chosen = picker
+            .matches()
+            .get(picker.selected)
+            .map(|d| (d.key.clone(), d.name.clone()));
+        let Some((Key::Project(uuid) | Key::Area(uuid), name)) = chosen else {
+            return;
+        };
+        let item = picker.item.clone();
+        self.popup = None;
+        self.change(&item, Change::MoveTo(uuid), format!("Moved to {name}"));
+        self.apply_waiting();
+    }
+
+    // -- questions ------------------------------------------------------------------
+
+    fn ask(&mut self, ask: Ask, question: impl Into<String>, value: &str) {
+        let placeholder = match ask {
+            Ask::When(_) => {
+                "today, tomorrow, evening, anytime, someday, 2026-11-15, 2026-11-15@09:00"
+            }
+            Ask::Deadline(_) => "YYYY-MM-DD",
+            _ => "",
+        };
+        self.prompt = Some(Prompt {
+            question: question.into(),
+            placeholder,
+            field: Field::new(value.into()),
+            ask,
+        });
+    }
+
+    fn new_todo(&mut self) {
+        if self.current.target().is_none() {
+            return self.notify(Level::Warning, "Can't add to this list");
+        }
+        let question = format!("New to-do in {}", self.label);
+        self.ask(Ask::New, question, "");
+    }
+
+    fn rename(&mut self) {
+        if let Some(item) = self.editable() {
+            let title = item.title.clone();
+            self.ask(Ask::Rename(item), "Rename", &title);
+        }
+    }
+
+    fn pick_date(&mut self) {
+        if let Some(item) = self.editable() {
+            let question = format!("When should '{}' happen?", item.title);
+            self.ask(Ask::When(item), question, "");
+        }
+    }
+
+    fn edit_deadline(&mut self) {
+        if let Some(item) = self.editable() {
+            let question = format!("Deadline for '{}'", item.title);
+            let value = item.deadline.map(|d| d.to_string()).unwrap_or_default();
+            self.ask(Ask::Deadline(item), question, &value);
+        }
+    }
+
+    fn edit_tags(&mut self) {
+        if let Some(item) = self.editable() {
+            let question = format!(
+                "Tags for '{}' (comma-separated; must already exist)",
+                item.title
+            );
+            let value = item.tags.join(", ");
+            self.ask(Ask::Tags(item), question, &value);
+        }
+    }
+
+    fn answer(&mut self, ask: Ask, text: String) {
+        if text.is_empty() && !matches!(ask, Ask::Tags(_)) {
+            return;
+        }
+        match ask {
+            Ask::New => {
+                if let Some(target) = self.current.target() {
+                    self.outbox
+                        .push(Write::Url(writes::add_todo(&text, &target)));
+                    self.edits.add(&self.base, &text, &target, Instant::now());
+                    self.rebuild();
+                    self.notify(Level::Info, format!("Added '{text}'"));
+                }
+            }
+            Ask::Rename(item) => {
+                let message = format!("Renamed to '{text}'");
+                self.change(&item, Change::Title(text), message);
+            }
+            Ask::When(item) => {
+                let message = format!("Scheduled for {text}");
+                self.change(&item, Change::When(text), message);
+            }
+            Ask::Deadline(item) => {
+                let message = format!("Deadline {text}");
+                self.change(&item, Change::Deadline(text), message);
+            }
+            Ask::Tags(item) => {
+                let tags: Vec<String> = text
+                    .split(',')
+                    .map(|t| t.trim().trim_start_matches('#').to_string())
+                    .filter(|t| !t.is_empty())
+                    .collect();
+                let shown = if tags.is_empty() {
+                    "none".into()
+                } else {
+                    style::hashtags(&tags, " ")
+                };
+                self.change(&item, Change::Tags(tags), format!("Tags: {shown}"));
+            }
+            Ask::Search => {
+                self.select_source(Key::Search(text), true);
+                self.focus = Focus::List;
+            }
+            Ask::Jump => self.jump(&text),
+        }
+    }
+
+    // -- drawing helpers ------------------------------------------------------------
+
+    /// The sidebar's lines: a position in `sources`, or `None` for a blank line.
+    pub fn sidebar_rows(&self) -> Vec<Option<usize>> {
+        let mut rows = Vec::with_capacity(self.sources.len() + 8);
+        for (n, source) in self.sources.iter().enumerate() {
+            if source.gap {
+                rows.push(None);
+            }
+            rows.push(Some(n));
+        }
+        rows
+    }
+}
+
+fn shifted(from: Option<NaiveDate>, days: i64) -> NaiveDate {
+    let base = from.unwrap_or_else(today);
+    let by = Days::new(days.unsigned_abs());
+    let moved = if days < 0 {
+        base.checked_sub_days(by)
+    } else {
+        base.checked_add_days(by)
+    };
+    moved.unwrap_or(base)
+}

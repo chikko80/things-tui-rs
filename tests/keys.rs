@@ -1,0 +1,502 @@
+mod common;
+
+use common::{Db, app, day, packed, press, selected, shown};
+use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers};
+use things_rs::app::{App, Builtin, Focus, Key, Level, Popup};
+use things_rs::keys;
+use things_rs::model::{Kind, Status};
+use things_rs::writes::Write;
+
+fn url(write: &Write) -> &str {
+    match write {
+        Write::Url(url) => url,
+        other => panic!("not a URL: {other:?}"),
+    }
+}
+
+fn only_url(app: &App) -> &str {
+    assert_eq!(app.outbox.len(), 1, "expected one change");
+    url(&app.outbox[0])
+}
+
+fn update(id: &str, change: &str) -> String {
+    format!("things:///update?id={id}&{change}&auth-token=test-token")
+}
+
+#[test]
+fn moving_around_the_list_skips_headings() {
+    let db = Db::new();
+    let mut app = app(&db);
+    app.areas.list.height = 6;
+    for (keys, uuid) in [
+        ("j", "VENUE"),
+        ("k", "BRIEF"),
+        ("k", "BRIEF"),
+        ("G", "MUM"),
+        ("j", "MUM"),
+        ("gg", "BRIEF"),
+        ("^d", "MUM"), // three rows down is the gap above This Evening
+        ("^u", "MILK"),
+        ("^u", "BRIEF"),
+    ] {
+        press(&mut app, keys);
+        assert_eq!(selected(&app), uuid, "after {keys}");
+    }
+    assert!(app.outbox.is_empty());
+}
+
+#[test]
+fn h_and_l_switch_panes_and_l_only_opens_projects() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "l");
+    assert!(app.prompt.is_none());
+    press(&mut app, "bh"); // h brings a hidden sidebar back
+    assert!(app.show_sidebar && app.focus == Focus::Sidebar);
+    press(&mut app, "j");
+    assert_eq!(app.current, Key::Builtin(Builtin::Upcoming));
+    press(&mut app, "G");
+    assert_eq!(app.current, Key::Area("AREA-HOME".into()));
+    press(&mut app, "kk"); // Launch, then Work
+    press(&mut app, "ll");
+    assert_eq!(app.current, Key::Project("PROJ-LAUNCH".into()));
+    press(&mut app, "^o");
+    assert_eq!(app.current, Key::Area("AREA-WORK".into()));
+}
+
+#[test]
+fn go_to_keys_and_back() {
+    let db = Db::new();
+    for (letter, number, list) in [
+        ("gi", "1", Builtin::Inbox),
+        ("gt", "2", Builtin::Today),
+        ("gu", "3", Builtin::Upcoming),
+        ("ga", "4", Builtin::Anytime),
+        ("gs", "5", Builtin::Someday),
+        ("gl", "6", Builtin::Logbook),
+    ] {
+        for keys in [letter, number] {
+            let mut app = app(&db);
+            press(&mut app, keys);
+            assert_eq!(app.current, Key::Builtin(list));
+            press(&mut app, "^o");
+            assert_eq!(app.current, Key::Builtin(Builtin::Today));
+        }
+    }
+}
+
+#[test]
+fn an_unknown_second_key_only_cancels() {
+    let db = Db::new();
+    for second in ["x", "\x1b", "q", "^d", " "] {
+        let mut app = app(&db);
+        press(&mut app, "s");
+        assert!(keys::sequence_hint(app.pending.unwrap()).contains("evening"));
+        press(&mut app, second);
+        assert!(app.pending.is_none() && app.outbox.is_empty() && !app.quit);
+        press(&mut app, "j");
+        assert_eq!(selected(&app), "VENUE");
+    }
+}
+
+#[test]
+fn space_completes_and_reopens() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, " ");
+    assert_eq!(only_url(&app), update("BRIEF", "completed=true"));
+    assert_eq!(app.selected().unwrap().status, Status::Completed);
+    app.outbox.clear();
+    press(&mut app, " ");
+    assert_eq!(only_url(&app), update("BRIEF", "completed=false"));
+    assert_eq!(app.selected().unwrap().status, Status::Open);
+}
+
+#[test]
+fn one_key_changes() {
+    let db = Db::new();
+    let in_three = format!("deadline={}", day(3));
+    let next_week = format!("when={}", day(7));
+    for (keys, change) in [
+        ("X", "canceled=true"),
+        ("yy", "duplicate=true"),
+        ("st", "when=today"),
+        ("se", "when=evening"),
+        ("sa", "when=anytime"),
+        ("ss", "when=someday"),
+        ("}", next_week.as_str()),
+        ("[", "when=today"),
+        (".", in_three.as_str()), // it was due in two days
+    ] {
+        let mut app = app(&db);
+        press(&mut app, keys);
+        assert_eq!(only_url(&app), update("BRIEF", change), "after {keys}");
+    }
+}
+
+#[test]
+fn projects_use_their_own_command() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "gpwork\n ");
+    assert_eq!(
+        only_url(&app),
+        "things:///update-project?id=PROJ-LAUNCH&completed=true&auth-token=test-token"
+    );
+}
+
+#[test]
+fn text_is_encoded_and_command_keys_are_just_text_in_prompts() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "ojgs 2/3 & ü\"$(x)\n");
+    assert_eq!(
+        only_url(&app),
+        "things:///add?title=jgs%202%2F3%20%26%20%C3%BC%22%24%28x%29&when=today"
+    );
+}
+
+#[test]
+fn new_to_dos_go_into_the_current_list() {
+    let db = Db::new();
+    for (go, target) in [
+        ("gi", ""),
+        ("ga", "&when=anytime"),
+        ("gplaunch\n", "&list-id=PROJ-LAUNCH"),
+        ("gphome\n", "&list-id=AREA-HOME"),
+    ] {
+        let mut app = app(&db);
+        press(&mut app, go);
+        press(&mut app, "oA\n");
+        assert_eq!(only_url(&app), format!("things:///add?title=A{target}"));
+    }
+    let mut app = app(&db);
+    press(&mut app, "glo");
+    assert!(app.prompt.is_none());
+    assert_eq!(app.toast.as_ref().unwrap().level, Level::Warning);
+}
+
+#[test]
+fn renaming_edits_the_old_title() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "i");
+    assert_eq!(app.prompt.as_ref().unwrap().field.text, "Write brief");
+    press(&mut app, "^wmemo");
+    common::send(&mut app, KeyCode::Home, KeyModifiers::NONE);
+    press(&mut app, "é\n");
+    assert_eq!(only_url(&app), update("BRIEF", "title=%C3%A9Write%20memo"));
+    assert_eq!(app.selected().unwrap().title, "éWrite memo");
+}
+
+#[test]
+fn dates_tags_and_deadlines_ask_first() {
+    let db = Db::new();
+    for (keys, uuid, change) in [
+        ("sdtomorrow\n", "BRIEF", "when=tomorrow"),
+        ("jD2030-01-02\n", "VENUE", "deadline=2030-01-02"),
+        ("jjT, #new\n", "MILK", "tags=errand%2Cchores%2Cnew"),
+        ("jjT^u\n", "MILK", "tags="),
+    ] {
+        let mut app = app(&db);
+        press(&mut app, keys);
+        assert_eq!(only_url(&app), update(uuid, change));
+    }
+    let mut app = app(&db);
+    press(&mut app, "sdtoday\x1b");
+    press(&mut app, "sd\n");
+    assert!(app.outbox.is_empty() && app.prompt.is_none());
+}
+
+#[test]
+fn move_filters_picks_and_cancels() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "m\x1b");
+    assert!(app.popup.is_none() && app.outbox.is_empty());
+    press(&mut app, "mlaujk\x08\x08");
+    let Some(Popup::Move(picker)) = &app.popup else {
+        panic!("no Move list")
+    };
+    assert_eq!(picker.matches().len(), 1);
+    press(&mut app, "\n");
+    assert_eq!(only_url(&app), update("BRIEF", "list-id=PROJ-LAUNCH"));
+}
+
+#[test]
+fn repeats_cant_be_completed_or_rescheduled() {
+    let db = Db::new();
+    for keys in ["gu ", "guX", "gust", "gu]", "gu.", "gudd"] {
+        let mut app = app(&db);
+        press(&mut app, keys);
+        assert_eq!(selected(&app), "BINS");
+        assert!(app.outbox.is_empty(), "after {keys}");
+        assert!(app.toast.as_ref().unwrap().text.contains("repeating"));
+        assert_eq!(app.selected().unwrap().status, Status::Open);
+    }
+    let mut app = app(&db);
+    press(&mut app, "gui!\n");
+    assert!(only_url(&app).contains("title=Put%20the%20bins%20out%21"));
+}
+
+#[test]
+fn without_a_token_nothing_is_sent() {
+    let db = Db::new();
+    db.run(
+        "UPDATE TMSettings SET uriSchemeAuthenticationToken = ''",
+        [],
+    );
+    let mut app = app(&db);
+    press(&mut app, " ");
+    assert!(app.outbox.is_empty());
+    assert_eq!(app.toast.as_ref().unwrap().level, Level::Error);
+    assert_eq!(app.selected().unwrap().status, Status::Open);
+}
+
+#[test]
+fn done_items_stay_in_place_until_you_leave() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "gplaunch\nj ");
+    db.run(
+        "UPDATE TMTask SET status = 3, stopDate = ? WHERE uuid = 'VENUE'",
+        [common::hours_ago(0)],
+    );
+    app.set_snapshot(db.load());
+    assert_eq!(shown(&app), ["BRIEF", "VENUE"]);
+    assert_eq!(selected(&app), "VENUE");
+    press(&mut app, "gt^o");
+    assert_eq!(shown(&app), ["BRIEF"]);
+}
+
+#[test]
+fn new_data_waits_for_an_open_prompt() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "sd");
+    db.run("DELETE FROM TMTask WHERE uuid = 'MILK'", []);
+    app.set_snapshot(db.load());
+    assert_eq!(shown(&app).len(), 4);
+    press(&mut app, "\x1b");
+    assert_eq!(shown(&app), ["BRIEF", "VENUE", "MUM"]);
+}
+
+#[test]
+fn the_cursor_follows_its_item_when_data_changes() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "jj");
+    db.run("DELETE FROM TMTask WHERE uuid = 'BRIEF'", []);
+    app.set_snapshot(db.load());
+    assert_eq!(selected(&app), "MILK");
+}
+
+#[test]
+fn search_then_open_in_things() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "/milk\n");
+    assert_eq!(shown(&app), ["MILK"]);
+    press(&mut app, "gx");
+    assert_eq!(only_url(&app), "things:///show?id=MILK");
+    app.outbox.clear();
+    press(&mut app, "/zzz\ngx");
+    assert_eq!(only_url(&app), "things:///search?query=zzz");
+}
+
+#[test]
+fn parent_list_selects_the_same_item() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "jL"); // filed under a heading
+    assert_eq!(app.current, Key::Project("PROJ-LAUNCH".into()));
+    assert_eq!(selected(&app), "VENUE");
+}
+
+#[test]
+fn pop_ups_close_and_dont_leak_keys() {
+    let db = Db::new();
+    for (open, close) in [("?", "?"), ("?", "\x1b"), ("K", "K"), ("K", "q")] {
+        let mut app = app(&db);
+        press(&mut app, open);
+        press(&mut app, " G");
+        assert!(app.popup.is_some() && app.outbox.is_empty());
+        press(&mut app, close);
+        assert!(app.popup.is_none() && !app.quit);
+        assert_eq!(selected(&app), "BRIEF");
+    }
+}
+
+#[test]
+fn pasted_text_cant_press_keys() {
+    let db = Db::new();
+    let mut app = app(&db);
+    app.handle(Event::Paste("q  X".into()));
+    assert!(!app.quit && app.outbox.is_empty());
+    press(&mut app, "o");
+    app.handle(Event::Paste("two\nlines".into()));
+    assert_eq!(app.prompt.as_ref().unwrap().field.text, "two lines");
+}
+
+#[test]
+fn an_empty_database_is_fine() {
+    let mut app = App::new(Default::default());
+    press(&mut app, "jkGgg^d^u iXyymTDsd[.KhjGLl");
+    press(&mut app, "\x1bq");
+    assert!(app.quit && app.outbox.is_empty());
+}
+
+#[test]
+fn a_past_start_date_never_moves_to_another_past_day() {
+    let db = Db::new();
+    db.run(
+        "UPDATE TMTask SET startDate = ? WHERE uuid = 'BRIEF'",
+        [packed(-3)],
+    );
+    let mut app = app(&db);
+    press(&mut app, "jj]"); // sorted last by its older date
+    assert_eq!(only_url(&app), update("BRIEF", "when=today"));
+}
+
+#[test]
+fn a_new_to_do_shows_at_once_and_gets_its_real_id() {
+    let db = Db::new();
+    let mut app = app(&db);
+    let before = app.sources[1].count;
+    press(&mut app, "oFresh\n");
+    assert!(app.items().any(|i| i.title == "Fresh"));
+    assert_eq!(app.sources[1].count, before + 1);
+    app.outbox.clear();
+    press(&mut app, "gg ");
+    assert_eq!(app.selected().unwrap().title, "Fresh");
+    assert!(app.outbox.is_empty(), "it has no ID to change yet");
+
+    app.set_snapshot(db.load()); // Things hasn't saved it yet
+    assert_eq!(app.items().filter(|i| i.title == "Fresh").count(), 1);
+    db.run(
+        "INSERT INTO TMTask (uuid, title, startDate, todayIndex, creationDate)
+         SELECT 'FRESH', 'Fresh', startDate, -9, ? FROM TMTask WHERE uuid = 'BRIEF'",
+        [common::hours_ago(0)],
+    );
+    app.set_snapshot(db.load());
+    assert_eq!(app.items().filter(|i| i.title == "Fresh").count(), 1);
+    assert_eq!(selected(&app), "FRESH");
+}
+
+#[test]
+fn an_older_database_state_doesnt_undo_a_tick() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, " ");
+    app.set_snapshot(db.load());
+    assert_eq!(app.selected().unwrap().status, Status::Completed);
+    press(&mut app, " ");
+    // Things only got round to the first change.
+    db.run(
+        "UPDATE TMTask SET status = 3, stopDate = ? WHERE uuid = 'BRIEF'",
+        [common::hours_ago(0)],
+    );
+    app.set_snapshot(db.load());
+    assert_eq!(app.selected().unwrap().status, Status::Open);
+}
+
+#[test]
+fn a_change_that_fails_is_taken_back() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, " ");
+    app.write_failed("no".into());
+    assert_eq!(app.selected().unwrap().status, Status::Open);
+}
+
+#[test]
+fn nudging_a_date_twice_moves_the_same_item() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "]]");
+    assert_eq!(
+        url(&app.outbox[0]),
+        update("BRIEF", &format!("when={}", day(1)))
+    );
+    assert_eq!(
+        url(&app.outbox[1]),
+        update("BRIEF", &format!("when={}", day(2)))
+    );
+}
+
+#[test]
+fn scheduled_items_change_lists_at_once() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "ss");
+    assert!(!shown(&app).contains(&"BRIEF"));
+    press(&mut app, "gs");
+    assert!(shown(&app).contains(&"BRIEF"));
+}
+
+#[test]
+fn after_a_while_the_database_has_the_last_word() {
+    use std::time::Instant;
+    use things_rs::edits::{Edits, HOLD};
+    use things_rs::writes::Change;
+    let db = Db::new();
+    let base = db.load();
+    let (mut edits, now) = (Edits::default(), Instant::now());
+    edits.change("BRIEF", Change::Completed(true), now);
+    let status = |s: &things_rs::model::Snapshot| s.get("BRIEF").unwrap().status;
+    assert_eq!(status(&edits.overlay(&base, now).0), Status::Completed);
+    assert_eq!(status(&edits.overlay(&base, now + HOLD).0), Status::Open);
+}
+
+#[test]
+fn dd_moves_to_the_trash() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "dj");
+    assert!(app.outbox.is_empty(), "one d does nothing");
+    press(&mut app, "dd");
+    assert_eq!(app.outbox, [Write::Trash(Kind::Todo, "BRIEF".into())]);
+    assert!(!shown(&app).contains(&"BRIEF"));
+    assert_eq!(selected(&app), "VENUE");
+    app.set_snapshot(db.load()); // Things hasn't done it yet
+    assert!(!shown(&app).contains(&"BRIEF"));
+
+    app.write_failed("no".into());
+    assert!(shown(&app).contains(&"BRIEF"));
+}
+
+#[test]
+fn dd_works_on_ticked_items_but_not_in_the_trash() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, " dd");
+    assert!(!shown(&app).contains(&"BRIEF"));
+    app.outbox.clear();
+    press(&mut app, "glhjl"); // the Trash is below the Logbook
+    assert_eq!(app.current, Key::Builtin(Builtin::Trash));
+    press(&mut app, "dd");
+    assert!(app.selected().is_some() && app.outbox.is_empty());
+}
+
+#[test]
+fn a_deleted_project_takes_its_to_dos_along() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "gpwork\ndd");
+    assert_eq!(
+        app.outbox,
+        [Write::Trash(Kind::Project, "PROJ-LAUNCH".into())]
+    );
+    press(&mut app, "gt");
+    assert_eq!(shown(&app), ["MILK", "MUM"]);
+}
+
+#[test]
+fn n_and_o_both_add_a_to_do() {
+    let db = Db::new();
+    for key in ["n", "o"] {
+        let mut app = app(&db);
+        press(&mut app, &format!("{key}Tea\n"));
+        assert_eq!(only_url(&app), "things:///add?title=Tea&when=today");
+    }
+}

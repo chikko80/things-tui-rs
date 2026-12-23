@@ -1,0 +1,12 @@
+//! Terminal UI for Things 3. See the README for an overview.
+
+pub mod app;
+pub mod edits;
+pub mod groups;
+pub mod keys;
+pub mod lists;
+pub mod model;
+pub mod runtime;
+pub mod style;
+pub mod ui;
+pub mod writes;

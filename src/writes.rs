@@ -1,0 +1,180 @@
+//! Changes, sent through the Things URL scheme, which doesn't report back, so
+//! "sent" is all we ever know. It can't delete, so that goes through AppleScript.
+
+use std::process::Command;
+
+use crate::model::{Item, Kind, Snapshot};
+
+/// Something to tell Things.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Write {
+    Url(String),
+    /// Move a to-do or project to the Trash.
+    Trash(Kind, String),
+}
+
+/// Passes changes to Things. Tests replace it, so they can't reach the real app.
+pub trait Sender: Send {
+    fn send(&self, write: &Write) -> Result<(), String>;
+}
+
+pub struct SystemSender;
+
+impl Sender for SystemSender {
+    fn send(&self, write: &Write) -> Result<(), String> {
+        match write {
+            Write::Url(url) => Self::open(url),
+            Write::Trash(kind, uuid) => Self::trash(*kind, uuid),
+        }
+    }
+}
+
+impl SystemSender {
+    fn trash(kind: Kind, uuid: &str) -> Result<(), String> {
+        let class = if kind == Kind::Project {
+            "project"
+        } else {
+            "to do"
+        };
+        // The ID is an argument, never part of the script.
+        let delete = format!("tell application \"Things3\" to delete {class} id (item 1 of argv)");
+        let result = Command::new("/usr/bin/osascript")
+            .args(["-e", "on run argv", "-e", &delete, "-e", "end run", uuid])
+            .output();
+        match result {
+            Ok(output) if output.status.success() => Ok(()),
+            Ok(output) => {
+                let error = String::from_utf8_lossy(&output.stderr);
+                Err(format!("Things couldn't delete it: {}", error.trim()))
+            }
+            Err(e) => Err(format!("Couldn't run osascript: {e}")),
+        }
+    }
+
+    fn open(url: &str) -> Result<(), String> {
+        // -g keeps Things in the background. The URL holds the token, so it
+        // must not end up in an error message.
+        match Command::new("/usr/bin/open").args(["-g", url]).output() {
+            Ok(output) if output.status.success() => Ok(()),
+            Ok(_) => Err("Things didn't accept the change".into()),
+            Err(e) => Err(format!("Couldn't open Things: {e}")),
+        }
+    }
+}
+
+type Params<'a> = Vec<(&'a str, String)>;
+
+fn encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn url(command: &str, params: &[(&str, String)]) -> String {
+    let query: Vec<String> = params
+        .iter()
+        .map(|(key, value)| format!("{key}={}", encode(value)))
+        .collect();
+    format!("things:///{command}?{}", query.join("&"))
+}
+
+/// One change to a to-do or project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    Title(String),
+    When(String),
+    Deadline(String),
+    Tags(Vec<String>),
+    Completed(bool),
+    Canceled,
+    MoveTo(String),
+    Duplicate,
+    Trash,
+}
+
+impl Change {
+    /// `None` if the URL scheme can't do it.
+    fn param(&self) -> Option<(&'static str, String)> {
+        Some(match self {
+            Change::Title(title) => ("title", title.clone()),
+            Change::When(when) => ("when", when.clone()),
+            Change::Deadline(day) => ("deadline", day.clone()),
+            Change::Tags(tags) => ("tags", tags.join(",")),
+            Change::Completed(done) => ("completed", done.to_string()),
+            Change::Canceled => ("canceled", "true".into()),
+            Change::MoveTo(uuid) => ("list-id", uuid.clone()),
+            Change::Duplicate => ("duplicate", "true".into()),
+            Change::Trash => return None,
+        })
+    }
+
+    /// Things ignores these for the template of a repeating item.
+    fn needs_occurrence(&self) -> bool {
+        matches!(
+            self,
+            Change::When(_)
+                | Change::Deadline(_)
+                | Change::Completed(_)
+                | Change::Canceled
+                | Change::Trash
+        )
+    }
+}
+
+pub fn update(snapshot: &Snapshot, item: &Item, change: &Change) -> Result<Write, String> {
+    if item.template && change.needs_occurrence() {
+        return Err(format!(
+            "'{}' is a repeating item: upcoming repeats can't be completed, canceled, \
+             rescheduled or deleted until Things creates them on their start date. Change the repeat in \
+             the Things app instead.",
+            item.title
+        ));
+    }
+    let command = match item.kind {
+        Kind::Todo => "update",
+        Kind::Project => "update-project",
+        Kind::Heading => return Err("Only to-dos and projects can be changed this way".into()),
+    };
+    let Some(param) = change.param() else {
+        return Ok(Write::Trash(item.kind, item.uuid.clone()));
+    };
+    let token = snapshot.settings.token.clone().ok_or(
+        "Things needs a token for changes. In Things → Settings → General, turn on Enable \
+         Things URLs, click Manage and generate one.",
+    )?;
+    let params = [("id", item.uuid.clone()), param, ("auth-token", token)];
+    Ok(Write::Url(url(command, &params)))
+}
+
+/// Where a new to-do goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    Inbox,
+    When(&'static str),
+    List(String),
+}
+
+pub fn add_todo(title: &str, target: &Target) -> String {
+    let mut params: Params = vec![("title", title.into())];
+    match target {
+        Target::Inbox => {}
+        Target::When(when) => params.push(("when", when.to_string())),
+        Target::List(uuid) => params.push(("list-id", uuid.clone())),
+    }
+    url("add", &params)
+}
+
+pub fn show(id: &str) -> String {
+    url("show", &[("id", id.into())])
+}
+
+pub fn search(query: &str) -> String {
+    url("search", &[("query", query.into())])
+}

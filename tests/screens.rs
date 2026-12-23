@@ -1,0 +1,142 @@
+mod common;
+
+use common::{Db, app, packed, press, screen};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use things_rs::app::App;
+use things_rs::keys::HELP;
+use things_rs::ui;
+
+fn line<'a>(lines: &'a [String], text: &str) -> &'a str {
+    let found = lines.iter().find(|l| l.contains(text));
+    found.unwrap_or_else(|| panic!("{text:?} isn't on screen:\n{}", lines.join("\n")))
+}
+
+fn column(line: &str, text: &str) -> usize {
+    line[..line.find(text).unwrap()].chars().count()
+}
+
+#[test]
+fn today_looks_like_the_original() {
+    let db = Db::new();
+    let mut app = app(&db);
+    let lines = screen(&mut app, 110, 24);
+    println!("{}", lines.join("\n"));
+    assert!(lines[1].starts_with(" ▀█▀ █ █ ▀█▀"));
+    assert!(lines[1].contains("★ Today   4 items"));
+    let brief = line(&lines, "☐  Write brief  Launch");
+    assert!(brief.contains("⚑ 2 days left  ≡ 1/2"));
+    assert!(line(&lines, "Buy milk").contains("#errand #chores"));
+    // Group headings line up with the checkboxes.
+    assert_eq!(
+        column(line(&lines, "This Evening"), "This"),
+        column(brief, "☐")
+    );
+    assert!(line(&lines, "☑  Outline").contains("   ☑"));
+    assert!(lines[23].starts_with(" o New  space Done  i Rename"));
+}
+
+#[test]
+fn sequences_and_prompts_use_the_bottom_line() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "s");
+    let lines = screen(&mut app, 110, 24);
+    assert_eq!(
+        lines[22],
+        " › s …  t today  e evening  a anytime  s someday  d date…"
+    );
+    press(&mut app, "d");
+    let lines = screen(&mut app, 110, 24);
+    assert_eq!(lines[21], " When should 'Write brief' happen?");
+    assert!(lines[22].starts_with(" › today, tomorrow"));
+}
+
+#[test]
+fn the_keys_page_fits_a_small_terminal() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "?");
+    let lines = screen(&mut app, 100, 24);
+    println!("{}", lines.join("\n"));
+    for section in HELP.iter().copied().flatten() {
+        line(&lines, section.title);
+        for (keys, text, things) in section.rows {
+            let row = lines
+                .iter()
+                .find(|l| l.contains(keys) && l.contains(text) && l.contains(things));
+            assert!(row.is_some(), "{keys} {text} {things} is cut off");
+        }
+    }
+}
+
+#[test]
+fn long_titles_are_shortened_so_details_stay_visible() {
+    let db = Db::new();
+    db.run(
+        "UPDATE TMTask SET title = ? WHERE uuid = 'MILK'",
+        ["wörd ".repeat(60)],
+    );
+    let mut app = app(&db);
+    let lines = screen(&mut app, 90, 30);
+    let row = line(&lines, "wörd");
+    assert!(row.contains('…') && row.contains("#errand #chores"));
+}
+
+#[test]
+fn long_lists_scroll_with_the_cursor() {
+    let db = Db::new();
+    for n in 0..100 {
+        db.run(
+            "INSERT INTO TMTask (uuid, title, startDate, todayIndex) VALUES (?1, ?1, ?2, 10)",
+            rusqlite::params![format!("item-{n:03}"), packed(0)],
+        );
+    }
+    let mut app = app(&db);
+    press(&mut app, "G");
+    line(&screen(&mut app, 100, 30), "Call mum");
+    press(&mut app, "gg");
+    line(&screen(&mut app, 100, 30), "☐  Write brief");
+    press(&mut app, &"j".repeat(50));
+    let title = app.selected().unwrap().title.clone();
+    line(&screen(&mut app, 100, 30), &title);
+}
+
+#[test]
+fn empty_lists_and_loading_say_so() {
+    let mut app = App::new(Default::default());
+    line(&screen(&mut app, 100, 24), "Nothing left for today.");
+    app.loading = true;
+    line(&screen(&mut app, 100, 24), "Loading…");
+}
+
+#[test]
+fn the_move_list_shows_where_projects_are() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "m");
+    let lines = screen(&mut app, 100, 24);
+    line(&lines, "Move Write brief to…");
+    line(&lines, "◔  Launch  Work");
+}
+
+#[test]
+fn any_size_draws_in_every_state() {
+    let db = Db::new();
+    db.run(
+        "UPDATE TMTask SET notes = ? WHERE uuid = 'BRIEF'",
+        ["a long note 日本語 ".repeat(40)],
+    );
+    for keys in [
+        "", "?", "K", "m", "i", "sd", "gu ", "b", "I", "gpwork\n", "gl",
+    ] {
+        let mut app = app(&db);
+        press(&mut app, keys);
+        for width in [1, 2, 5, 20, 36, 40, 80, 200] {
+            for height in [1, 2, 3, 5, 8, 24, 60] {
+                let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+            }
+        }
+    }
+}

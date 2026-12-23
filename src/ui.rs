@@ -1,0 +1,544 @@
+//! Drawing. Flat like Things: one background, a lighter sidebar, no boxes.
+
+use ratatui::Frame;
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Constraint, Layout, Margin, Rect};
+use ratatui::style::{Color, Style, Stylize};
+use ratatui::text::{Line, Span, Text};
+use ratatui::widgets::{Block, Clear, Paragraph, Widget, Wrap};
+use unicode_width::UnicodeWidthStr;
+
+use crate::app::{App, Focus, Level, ListRow, MovePicker, Popup, Toast};
+use crate::keys;
+use crate::style::{self, AMBER, BG, BLUE, FAINT, FG, MUTED, RED, RULE, SIDEBAR, Spans};
+
+const SIDEBAR_WIDTH: u16 = 34;
+const TITLE_MAX: usize = 50;
+
+pub fn draw(frame: &mut Frame, app: &mut App) {
+    let screen = frame.area();
+    frame.render_widget(Block::new().style(Style::new().bg(BG).fg(FG)), screen);
+    let [panes, command, footer] = Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(if app.prompt.is_some() { 2 } else { 1 }),
+        Constraint::Length(1),
+    ])
+    .areas(screen);
+    let sidebar_width = if app.show_sidebar { SIDEBAR_WIDTH } else { 0 };
+    let [sidebar, main] =
+        Layout::horizontal([Constraint::Length(sidebar_width), Constraint::Min(0)]).areas(panes);
+    app.areas = Default::default();
+    if app.show_sidebar {
+        draw_sidebar(frame, app, sidebar);
+    }
+    draw_main(frame, app, main);
+    draw_command(frame, app, command);
+    draw_footer(frame, app, footer);
+    if app.popup.is_some() {
+        dim(frame.buffer_mut(), screen);
+        draw_popup(frame, app, screen);
+    }
+    if let Some(toast) = &app.toast {
+        draw_toast(frame, toast, panes);
+    }
+}
+
+fn put(buffer: &mut Buffer, area: Rect, x: u16, y: u16, spans: Spans) {
+    if x < area.right() && y < area.bottom() {
+        buffer.set_line(x, y, &Line::from(spans), area.right() - x);
+    }
+}
+
+fn selection(focused: bool, background: Color) -> Style {
+    Style::new().bg(style::blend(
+        BLUE,
+        background,
+        if focused { 45 } else { 25 },
+    ))
+}
+
+/// Scroll just enough to keep `row` in view.
+fn follow(scroll: usize, row: usize, height: usize, total: usize) -> usize {
+    let lowest = (row + 1).saturating_sub(height);
+    scroll
+        .clamp(lowest, row.max(lowest))
+        .min(total.saturating_sub(height))
+}
+
+fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
+    frame.render_widget(Block::new().style(Style::new().bg(SIDEBAR)), area);
+    let buffer = frame.buffer_mut();
+    for (n, line) in style::LOGO.iter().enumerate() {
+        let logo = Span::styled(*line, Style::new().fg(AMBER).bold());
+        put(buffer, area, area.x + 1, area.y + 1 + n as u16, vec![logo]);
+    }
+    let list = Rect {
+        y: area.y + 5,
+        height: area.height.saturating_sub(5),
+        ..area
+    };
+    let rows = app.sidebar_rows();
+    let selected = app.source_index();
+    let at = rows.iter().position(|r| r.is_some() && *r == selected);
+    let height = list.height as usize;
+    app.sidebar_scroll = match at {
+        // Show everything above the first entries rather than scroll past it.
+        Some(row) => follow(app.sidebar_scroll, row, height, rows.len()),
+        None => app.sidebar_scroll.min(rows.len().saturating_sub(height)),
+    };
+    app.areas.sidebar = list;
+    let visible = rows.iter().skip(app.sidebar_scroll).take(height);
+    for (y, row) in (list.y..).zip(visible) {
+        let Some(n) = *row else { continue };
+        let source = &app.sources[n];
+        let entry = style::sidebar_entry(&source.label, &source.key, source.count, 32);
+        put(buffer, list, list.x, y, entry);
+        if Some(n) == selected {
+            let line = Rect {
+                y,
+                height: 1,
+                ..list
+            };
+            buffer.set_style(line, selection(app.focus == Focus::Sidebar, SIDEBAR));
+        }
+    }
+}
+
+fn draw_main(frame: &mut Frame, app: &mut App, area: Rect) {
+    let banner = style::banner(&app.label, &app.current, app.open_count());
+    let top = Rect {
+        y: area.y + 1,
+        height: area.height.saturating_sub(1).min(1),
+        ..area
+    };
+    put(frame.buffer_mut(), top, area.x + 3, top.y, banner.spans);
+
+    let rest = Rect {
+        y: area.y + 3,
+        height: area.height.saturating_sub(3),
+        ..area
+    };
+    let list_height = if app.show_detail {
+        rest.height * 2 / 3
+    } else {
+        rest.height
+    };
+    let list = Rect {
+        height: list_height,
+        ..rest
+    };
+    draw_list(frame.buffer_mut(), app, list);
+    if app.show_detail {
+        let detail = Rect {
+            y: list.bottom(),
+            height: rest.height - list_height,
+            ..rest
+        };
+        draw_detail(frame, app, detail);
+    }
+}
+
+/// How wide the title and location columns are, so a row always fits.
+fn columns(app: &App, width: usize) -> (usize, usize) {
+    let in_project = matches!(app.current, crate::app::Key::Project(_));
+    let (mut titles, mut places, mut infos) = (0, 0, 0);
+    for group in &app.groups {
+        for item in &group.items {
+            titles = titles.max(style::width(&style::row_title(item)));
+            infos = infos.max(style::width(&style::row_info(item, &app.current)));
+            if !in_project {
+                let place = style::row_location(item, group.label.as_deref());
+                places = places.max(style::width(&place));
+            }
+        }
+    }
+    let room = width.saturating_sub(10 + infos);
+    if room < places + 20 {
+        // Titles come first: shrink, then drop, locations.
+        places = if room >= 28 { room - 20 } else { 0 };
+    }
+    let widest = (room - places.min(room)).clamp(12, TITLE_MAX);
+    (titles.min(widest), places)
+}
+
+fn draw_list(buffer: &mut Buffer, app: &mut App, area: Rect) {
+    app.areas.list = area;
+    if app.rows.is_empty() {
+        let message = if app.loading {
+            "Loading…"
+        } else {
+            style::empty_message(&app.current)
+        };
+        let message = Line::from(message).fg(FAINT);
+        let middle = Rect {
+            y: area.y + area.height / 2,
+            height: area.height.min(1),
+            ..area
+        };
+        return message.centered().render(middle, buffer);
+    }
+    let height = area.height as usize;
+    let row = app.cursor_row();
+    // Keep a group's heading in view when its first item is selected.
+    let lead = app.rows[..row]
+        .iter()
+        .rev()
+        .take_while(|r| !matches!(r, ListRow::Item(_)))
+        .count();
+    let mut scroll = follow(app.list_scroll, row, height, app.rows.len());
+    if lead < height {
+        scroll = scroll.min(row - lead);
+    }
+    app.list_scroll = scroll;
+
+    let (title_width, place_width) = columns(app, area.width as usize);
+    let in_project = matches!(app.current, crate::app::Key::Project(_));
+    let title_x = area.x + 4;
+    let place_x = title_x + title_width as u16 + 2;
+    let info_x = place_x + place_width as u16 + 2;
+    let items: Vec<_> = app
+        .groups
+        .iter()
+        .flat_map(|g| g.items.iter().map(|i| (g.label.as_deref(), i)))
+        .collect();
+    for (y, row) in (area.y..).zip(app.rows.iter().skip(scroll).take(height)) {
+        match row {
+            ListRow::Gap => {}
+            ListRow::Heading(n) => {
+                let label = app.groups[*n].label.as_deref().unwrap_or_default();
+                let heading = vec![style::group_heading(label, &app.current)];
+                put(buffer, area, title_x, y, heading);
+            }
+            ListRow::Item(n) => {
+                let (group, item) = items[*n];
+                if *n == app.cursor {
+                    let line = Rect {
+                        y,
+                        height: 1,
+                        ..area
+                    };
+                    buffer.set_style(line, selection(app.focus == Focus::List, BG));
+                }
+                let title = style::truncate(style::row_title(item), title_width);
+                put(buffer, area, title_x, y, title);
+                if place_width > 0 && !in_project {
+                    let place = style::row_location(item, group);
+                    put(
+                        buffer,
+                        area,
+                        place_x,
+                        y,
+                        style::truncate(place, place_width),
+                    );
+                }
+                put(buffer, area, info_x, y, style::row_info(item, &app.current));
+            }
+        }
+    }
+    let track = Rect {
+        x: area.right().saturating_sub(1),
+        width: area.width.min(1),
+        ..area
+    };
+    scrollbar(buffer, track, scroll, app.rows.len());
+}
+
+/// A thumb on the right edge, if there is more than fits.
+fn scrollbar(buffer: &mut Buffer, track: Rect, scroll: usize, total: usize) {
+    let height = track.height as usize;
+    if total <= height || height == 0 {
+        return;
+    }
+    let size = (height * height / total).max(1);
+    let start = (height - size) * scroll / (total - height);
+    let thumb = Rect {
+        y: track.y + start as u16,
+        height: size as u16,
+        ..track
+    };
+    buffer.set_style(thumb, Style::new().bg(RULE));
+}
+
+fn draw_detail(frame: &mut Frame, app: &mut App, area: Rect) {
+    let buffer = frame.buffer_mut();
+    if area.height == 0 {
+        return;
+    }
+    let rule = Span::styled("▔".repeat(area.width as usize), Style::new().fg(RULE));
+    put(buffer, area, area.x, area.y, vec![rule]);
+    let inner = Rect {
+        x: area.x + 4,
+        y: area.y + 2,
+        width: area.width.saturating_sub(8),
+        height: area.height.saturating_sub(2),
+    };
+    let lines = match app.selected() {
+        Some(item) => style::detail_card(item, &app.snapshot),
+        None => vec![Line::from("Nothing selected").fg(FAINT)],
+    };
+    app.areas.detail = inner;
+    app.detail_scroll = scrolled(buffer, inner, lines, app.detail_scroll);
+}
+
+/// Draw wrapped lines at `scroll`; returns `scroll` limited to what there is.
+fn scrolled(buffer: &mut Buffer, area: Rect, lines: Vec<Line>, scroll: u16) -> u16 {
+    if area.is_empty() {
+        return 0;
+    }
+    let total = wrapped_height(&lines, area.width);
+    let scroll = scroll.min((total as u16).saturating_sub(area.height));
+    Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .scroll((scroll, 0))
+        .render(area, buffer);
+    let track = Rect {
+        x: area.right().min(buffer.area.right() - 1),
+        width: 1,
+        ..area
+    };
+    scrollbar(buffer, track, scroll as usize, total);
+    scroll
+}
+
+/// How many rows the lines take once wrapped. Off-screen rendering is the only
+/// exact way to know, so measure in a scratch buffer.
+fn wrapped_height(lines: &[Line], width: u16) -> usize {
+    let limit: usize = lines
+        .iter()
+        .map(|l| 1 + 2 * l.width() / width.max(1) as usize)
+        .sum();
+    if lines.iter().all(|l| l.width() <= width as usize) {
+        return lines.len();
+    }
+    let area = Rect::new(0, 0, width, limit.min(2000) as u16);
+    let mut scratch = Buffer::empty(area);
+    let mut lines = lines.to_vec();
+    lines.push(Line::from("\u{1}end"));
+    lines.last_mut().unwrap().spans[0] = Span::styled("x", Style::new().bg(Color::Red));
+    Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .render(area, &mut scratch);
+    (0..area.height)
+        .rev()
+        .find(|y| scratch[(0, *y)].bg == Color::Red)
+        .map_or(limit, usize::from)
+}
+
+fn draw_command(frame: &mut Frame, app: &App, area: Rect) {
+    let x = area.x + 1;
+    let y = area.bottom().saturating_sub(1);
+    let Some(prompt) = &app.prompt else {
+        let mut spans = vec![Span::styled("› ", Style::new().fg(FAINT))];
+        if let Some(first) = app.pending {
+            spans.push(Span::styled(
+                keys::sequence_hint(first),
+                Style::new().fg(MUTED),
+            ));
+        }
+        return put(frame.buffer_mut(), area, x, y, spans);
+    };
+    let question = Span::styled(prompt.question.clone(), Style::new().fg(MUTED));
+    put(frame.buffer_mut(), area, x, area.y, vec![question]);
+    let caret = Span::styled("› ", Style::new().fg(AMBER).bold());
+    put(frame.buffer_mut(), area, x, y, vec![caret]);
+    let entry = Rect::new(x + 2, y, area.width.saturating_sub(4), 1);
+    if prompt.field.text.is_empty() {
+        let hint = Span::styled(prompt.placeholder, Style::new().fg(FAINT));
+        put(frame.buffer_mut(), entry, entry.x, y, vec![hint]);
+    }
+    draw_field(frame, &prompt.field, entry);
+}
+
+/// The text being typed, scrolled sideways to keep the cursor in view.
+fn draw_field(frame: &mut Frame, field: &crate::app::Field, area: Rect) {
+    if area.is_empty() {
+        return;
+    }
+    let cursor = field.before_cursor().width() as u16;
+    let scroll = (cursor + 1).saturating_sub(area.width);
+    if !field.text.is_empty() {
+        let text = Paragraph::new(field.text.as_str()).scroll((0, scroll));
+        frame.render_widget(text, area);
+    }
+    frame.set_cursor_position((area.x + cursor - scroll, area.y));
+}
+
+fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
+    let hints: &[(&str, &str)] = match (&app.prompt, &app.popup) {
+        (Some(_), _) => &[("enter", "OK"), ("esc", "Cancel")],
+        (None, Some(Popup::Move(_))) => &[("enter", "Move"), ("esc", "Cancel")],
+        (None, Some(_)) => &[("esc", "Close")],
+        (None, None) => keys::FOOTER,
+    };
+    let mut spans = Spans::new();
+    for (key, label) in hints {
+        spans.push(Span::styled(
+            format!(" {key}"),
+            Style::new().fg(AMBER).bold(),
+        ));
+        spans.push(Span::styled(format!(" {label} "), Style::new().fg(FG)));
+    }
+    put(frame.buffer_mut(), area, area.x, area.y, spans);
+}
+
+// -- pop-ups ----------------------------------------------------------------------
+
+fn dim(buffer: &mut Buffer, area: Rect) {
+    for position in area.positions() {
+        let cell = &mut buffer[position];
+        cell.fg = style::blend(BG, cell.fg, 70);
+        cell.bg = style::blend(BG, cell.bg, 70);
+    }
+}
+
+/// An empty panel in the middle of the screen; returns the space inside it.
+fn panel(frame: &mut Frame, screen: Rect, width: u16, height: u16) -> Rect {
+    let area = screen.centered(
+        Constraint::Length(width.min(screen.width)),
+        Constraint::Length(height.min(screen.height)),
+    );
+    frame.render_widget(Clear, area);
+    frame.render_widget(Block::new().style(Style::new().bg(SIDEBAR).fg(FG)), area);
+    area.inner(Margin::new(3, 1))
+}
+
+fn draw_popup(frame: &mut Frame, app: &mut App, screen: Rect) {
+    match &mut app.popup {
+        Some(Popup::Help) => draw_help(frame, screen),
+        Some(Popup::Details { item, scroll }) => {
+            let lines = style::detail_card(item, &app.snapshot);
+            let height = wrapped_height(&lines, 74) as u16 + 2;
+            let inner = panel(frame, screen, 80, height.min(screen.height * 4 / 5));
+            *scroll = scrolled(frame.buffer_mut(), inner, lines, *scroll);
+        }
+        Some(Popup::Move(picker)) => draw_move(frame, picker, screen),
+        None => {}
+    }
+}
+
+fn draw_help(frame: &mut Frame, screen: Rect) {
+    let rows = |column: &[keys::Section]| {
+        column.iter().map(|s| s.rows.len() + 1).sum::<usize>() + column.len() - 1
+    };
+    let height = keys::HELP.iter().map(|c| rows(c)).max().unwrap_or(0) as u16 + 2;
+    let inner = panel(frame, screen, 96, height);
+    let buffer = frame.buffer_mut();
+    for (n, column) in keys::HELP.iter().enumerate() {
+        let entries = || column.iter().flat_map(|s| s.rows);
+        let keys_width = entries().map(|r| r.0.width()).max().unwrap_or(0);
+        let text_width = entries().map(|r| r.1.width()).max().unwrap_or(0);
+        let x = inner.x + 1 + n as u16 * 44;
+        let text_x = x + keys_width as u16 + 2;
+        let mut y = inner.y;
+        for (s, section) in column.iter().enumerate() {
+            if s > 0 {
+                y += 1;
+            }
+            let title = Span::styled(section.title, Style::new().fg(MUTED).bold());
+            put(buffer, inner, text_x, y, vec![title]);
+            y += 1;
+            for (key, text, things) in section.rows {
+                let key =
+                    Span::styled(format!("{key:>keys_width$}"), Style::new().fg(AMBER).bold());
+                put(buffer, inner, x, y, vec![key]);
+                put(buffer, inner, text_x, y, vec![Span::raw(*text)]);
+                let things = Span::styled(*things, Style::new().fg(FAINT));
+                put(
+                    buffer,
+                    inner,
+                    text_x + text_width as u16 + 2,
+                    y,
+                    vec![things],
+                );
+                y += 1;
+            }
+        }
+    }
+}
+
+fn draw_move(frame: &mut Frame, picker: &MovePicker, screen: Rect) {
+    let matches = picker.matches();
+    let height = (matches.len().min(20) as u16 + 6).min(screen.height * 4 / 5);
+    let inner = panel(frame, screen, 60, height);
+    let muted = Style::new().fg(MUTED);
+    let title = style::truncate(
+        vec![Span::styled(picker.item.title.clone(), Style::new().bold())],
+        (inner.width as usize).saturating_sub(9),
+    );
+    let mut heading = vec![Span::styled("Move ", muted)];
+    heading.extend(title);
+    heading.push(Span::styled(" to…", muted));
+    put(frame.buffer_mut(), inner, inner.x, inner.y, heading);
+    let filter = Rect {
+        y: inner.y + 2,
+        height: inner.height.saturating_sub(2).min(1),
+        ..inner
+    };
+    if picker.filter.text.is_empty() {
+        let hint = Span::styled("Type to filter", Style::new().fg(FAINT));
+        put(frame.buffer_mut(), filter, filter.x, filter.y, vec![hint]);
+    }
+    draw_field(frame, &picker.filter, filter);
+    let list = Rect {
+        y: inner.y + 4,
+        height: inner.height.saturating_sub(4),
+        ..inner
+    };
+    let buffer = frame.buffer_mut();
+    let scroll = follow(0, picker.selected, list.height as usize, matches.len());
+    let visible = matches.iter().enumerate().skip(scroll);
+    for (y, (n, destination)) in (list.y..list.bottom()).zip(visible) {
+        if n == picker.selected {
+            let line = Rect {
+                y,
+                height: 1,
+                ..list
+            };
+            buffer.set_style(line, selection(true, SIDEBAR));
+        }
+        let row = style::destination(&destination.key, &destination.name, &destination.area);
+        put(
+            buffer,
+            list,
+            list.x,
+            y,
+            style::truncate(row, list.width as usize),
+        );
+    }
+}
+
+fn draw_toast(frame: &mut Frame, toast: &Toast, screen: Rect) {
+    let width = screen.width.min(60).min((screen.width / 2).max(30));
+    let text = Text::from(toast.text.as_str());
+    let lines = wrapped_height(&text.lines, width.saturating_sub(3).max(1)) as u16;
+    let height = (lines + 2).min(screen.height);
+    let area = Rect {
+        x: screen.right().saturating_sub(width + 1),
+        y: screen.bottom().saturating_sub(height),
+        width,
+        height,
+    }
+    .intersection(screen);
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Block::new().style(Style::new().bg(style::TOAST).fg(FG)),
+        area,
+    );
+    let colour = match toast.level {
+        Level::Info => style::GREEN,
+        Level::Warning => style::YELLOW,
+        Level::Error => RED,
+    };
+    let bar = Rect {
+        width: area.width.min(1),
+        ..area
+    };
+    frame.render_widget(Block::new().style(Style::new().bg(colour)), bar);
+    let inner = Rect {
+        x: area.x + 2,
+        y: area.y + 1,
+        width: area.width.saturating_sub(3),
+        height: area.height.saturating_sub(2),
+    };
+    frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), inner);
+}

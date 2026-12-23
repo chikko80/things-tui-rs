@@ -1,0 +1,28 @@
+[package]
+name = "things-tui-rs"
+version = "0.1.0"
+edition = "2024"
+description = "Fast vim-like terminal UI for Things 3"
+license = "MIT"
+repository = "https://github.com/chikko80/things-tui-rs"
+publish = false
+
+[lib]
+name = "things_rs"
+path = "src/lib.rs"
+
+[[bin]]
+name = "things-rs"
+path = "src/main.rs"
+
+[dependencies]
+chrono = "0.4"
+ratatui = "0.30"
+rusqlite = { version = "0.44", features = ["bundled"] }
+unicode-width = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
