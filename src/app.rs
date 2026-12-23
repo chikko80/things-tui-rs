@@ -13,7 +13,7 @@ use ratatui::layout::{Position, Rect};
 
 use crate::edits::{self, Edits};
 use crate::groups::{self, Group};
-use crate::keys::{self, Action};
+use crate::keys::{Action, Keymap, Match, Press};
 use crate::model::{Item, Kind, Snapshot, Start, Status, today};
 use crate::style;
 use crate::writes::{self, Change, Target, Write};
@@ -249,7 +249,8 @@ pub struct App {
     pub focus: Focus,
     pub show_sidebar: bool,
     pub show_detail: bool,
-    pub pending: Option<char>,
+    pub pending: Vec<Press>,
+    pub keys: Keymap,
     pub prompt: Option<Prompt>,
     pub popup: Option<Popup>,
     pub toast: Option<Toast>,
@@ -288,7 +289,8 @@ impl App {
             focus: Focus::Sidebar,
             show_sidebar: true,
             show_detail: true,
-            pending: None,
+            pending: Vec::new(),
+            keys: Keymap::default(),
             prompt: None,
             popup: None,
             toast: None,
@@ -584,17 +586,17 @@ impl App {
             self.prompt_key(key);
         } else if self.popup.is_some() {
             self.popup_key(key);
-        } else if let Some(first) = self.pending.take() {
-            // An unknown second key cancels the sequence and does nothing else.
-            let plain = !key.modifiers.contains(KeyModifiers::CONTROL);
-            if let Some((_, _, action)) = keys::sequence(first)
-                .iter()
-                .find(|(c, _, _)| plain && key.code == KeyCode::Char(*c))
-            {
-                self.act(*action);
+        } else {
+            self.pending.push(key.into());
+            match self.keys.find(&self.pending) {
+                Match::Partial => {}
+                Match::Action(action) => {
+                    self.pending.clear();
+                    self.act(action);
+                }
+                // An unknown second key cancels the sequence and does nothing else.
+                Match::Nothing => self.pending.clear(),
             }
-        } else if let Some(action) = keys::action(key) {
-            self.act(action);
         }
     }
 
@@ -618,7 +620,7 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) => 0,
             _ => return false,
         };
-        self.pending = None;
+        self.pending.clear();
         if self.areas.list.contains(at) {
             self.focus = Focus::List;
             let row = self.list_scroll + (at.y - self.areas.list.y) as usize;
@@ -778,7 +780,6 @@ impl App {
             Action::Refresh => self.wants_reload = true,
             Action::Help => self.popup = Some(Popup::Help),
             Action::Quit => self.quit = true,
-            Action::Sequence(first) => self.pending = Some(first),
         }
     }
 

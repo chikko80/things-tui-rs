@@ -45,7 +45,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `yy` | Duplicate |
 | `dd` | Delete: move to the Things Trash |
 | `m` | Move: pick a project or area from a list |
-| `T` | Edit tags |
+| `t` | Edit tags |
 | `st` `se` `sa` `ss` | Schedule for Today / This Evening / Anytime / Someday |
 | `sd` | Schedule for a date |
 | `]` `[` (`}` `{`) | Start date +/- 1 day (1 week) |
@@ -59,6 +59,23 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `?` / `q` | Key help / quit |
 
 Folded areas stay folded after a restart. They are kept in `~/Library/Application Support/things-tui-rs/folded-areas`.
+
+### Your own keys
+
+Put the keys you want to change in `~/.config/things-tui-rs/keys.conf`; everything else keeps its default. For example:
+
+```
+# command = keys, with spaces between them
+new = a
+fold = za ctrl+f
+delete =
+```
+
+- A line replaces all default keys of that command. With nothing after the `=`, the command has no key.
+- A key can be a character, two characters to press in turn (`za`), one of `space` `enter` `tab` `backspace` `delete` `up` `down` `left` `right` `home` `end` `pageup` `pagedown`, or any single key with `ctrl+` or `alt+` in front.
+- Your keys win: a default that gets in the way of one is dropped. If you use `g` on its own, the default `gg`, `gt` and so on stop working.
+- `things-rs --keys` lists all commands with their default keys.
+- Restart the app to use the new keys. `ctrl+c` always quits, and the keys inside pop-ups are fixed.
 
 ## Speed
 

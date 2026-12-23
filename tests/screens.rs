@@ -4,7 +4,7 @@ use common::{Db, app, packed, press, screen};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use things_rs::app::App;
-use things_rs::keys::HELP;
+use things_rs::keys::{COMMANDS, HELP, Keymap};
 use things_rs::ui;
 
 fn line<'a>(lines: &'a [String], text: &str) -> &'a str {
@@ -59,15 +59,36 @@ fn the_keys_page_fits_a_small_terminal() {
     press(&mut app, "?");
     let lines = screen(&mut app, 100, 24);
     println!("{}", lines.join("\n"));
+    let default = Keymap::default();
     for section in HELP.iter().copied().flatten() {
         line(&lines, section.title);
-        for (keys, text, things) in section.rows {
+        for (names, text, things) in section.rows {
+            for name in *names {
+                assert!(COMMANDS.iter().any(|c| c.0 == *name), "no command {name}");
+            }
+            let keys = default.row_keys(names);
             let row = lines
                 .iter()
-                .find(|l| l.contains(keys) && l.contains(text) && l.contains(things));
+                .find(|l| l.contains(&keys) && l.contains(text) && l.contains(things));
             assert!(row.is_some(), "{keys} {text} {things} is cut off");
         }
     }
+}
+
+#[test]
+fn your_own_keys_show_up_on_screen() {
+    let db = Db::new();
+    let mut app = app(&db);
+    app.keys = Keymap::parse("new = a\ndone =\nfold = zz\nhelp = H").unwrap();
+    let footer = screen(&mut app, 110, 24).pop().unwrap();
+    assert!(footer.starts_with(" a New  i Rename"), "{footer}");
+    assert!(footer.contains("s Schedule…  g Go to…"), "{footer}");
+    press(&mut app, "z");
+    assert!(screen(&mut app, 110, 24)[22].contains("z …  z fold/unfold area"));
+    press(&mut app, "\x1bH");
+    let lines = screen(&mut app, 100, 24);
+    assert!(line(&lines, "Fold / unfold area").contains("zz  Fold"));
+    assert!(line(&lines, "Done, again").contains("–  Done"));
 }
 
 #[test]

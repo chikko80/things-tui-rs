@@ -337,9 +337,9 @@ fn draw_command(frame: &mut Frame, app: &App, area: Rect) {
     let y = area.bottom().saturating_sub(1);
     let Some(prompt) = &app.prompt else {
         let mut spans = vec![Span::styled("› ", Style::new().fg(FAINT))];
-        if let Some(first) = app.pending {
+        if !app.pending.is_empty() {
             spans.push(Span::styled(
-                keys::sequence_hint(first),
+                app.keys.hint(&app.pending),
                 Style::new().fg(MUTED),
             ));
         }
@@ -372,11 +372,11 @@ fn draw_field(frame: &mut Frame, field: &crate::app::Field, area: Rect) {
 }
 
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
-    let hints: &[(&str, &str)] = match (&app.prompt, &app.popup) {
-        (Some(_), _) => &[("enter", "OK"), ("esc", "Cancel")],
-        (None, Some(Popup::Move(_))) => &[("enter", "Move"), ("esc", "Cancel")],
-        (None, Some(_)) => &[("esc", "Close")],
-        (None, None) => keys::FOOTER,
+    let hints = match (&app.prompt, &app.popup) {
+        (Some(_), _) => vec![("enter".into(), "OK"), ("esc".into(), "Cancel")],
+        (None, Some(Popup::Move(_))) => vec![("enter".into(), "Move"), ("esc".into(), "Cancel")],
+        (None, Some(_)) => vec![("esc".into(), "Close")],
+        (None, None) => app.keys.footer(),
     };
     let mut spans = Spans::new();
     for (key, label) in hints {
@@ -412,7 +412,7 @@ fn panel(frame: &mut Frame, screen: Rect, width: u16, height: u16) -> Rect {
 
 fn draw_popup(frame: &mut Frame, app: &mut App, screen: Rect) {
     match &mut app.popup {
-        Some(Popup::Help) => draw_help(frame, screen),
+        Some(Popup::Help) => draw_help(frame, &app.keys, screen),
         Some(Popup::Details { item, scroll }) => {
             let lines = style::detail_card(item, &app.snapshot);
             let height = wrapped_height(&lines, 74) as u16 + 2;
@@ -424,18 +424,26 @@ fn draw_popup(frame: &mut Frame, app: &mut App, screen: Rect) {
     }
 }
 
-fn draw_help(frame: &mut Frame, screen: Rect) {
+fn draw_help(frame: &mut Frame, keymap: &keys::Keymap, screen: Rect) {
     let rows = |column: &[keys::Section]| {
         column.iter().map(|s| s.rows.len() + 1).sum::<usize>() + column.len() - 1
     };
     let height = keys::HELP.iter().map(|c| rows(c)).max().unwrap_or(0) as u16 + 2;
-    let inner = panel(frame, screen, 96, height);
+    let keys_width = |column: &[keys::Section]| {
+        let rows = column.iter().flat_map(|s| s.rows);
+        rows.map(|r| keymap.row_keys(r.0).width())
+            .max()
+            .unwrap_or(0)
+    };
+    // Your own keys can be wider than the default ones.
+    let second = (keys_width(keys::HELP[0]) + 36).max(44) as u16;
+    let inner = panel(frame, screen, second + 52, height);
     let buffer = frame.buffer_mut();
     for (n, column) in keys::HELP.iter().enumerate() {
         let entries = || column.iter().flat_map(|s| s.rows);
-        let keys_width = entries().map(|r| r.0.width()).max().unwrap_or(0);
+        let keys_width = keys_width(column);
         let text_width = entries().map(|r| r.1.width()).max().unwrap_or(0);
-        let x = inner.x + 1 + n as u16 * 44;
+        let x = inner.x + 1 + n as u16 * second;
         let text_x = x + keys_width as u16 + 2;
         let mut y = inner.y;
         for (s, section) in column.iter().enumerate() {
@@ -445,7 +453,8 @@ fn draw_help(frame: &mut Frame, screen: Rect) {
             let title = Span::styled(section.title, Style::new().fg(MUTED).bold());
             put(buffer, inner, text_x, y, vec![title]);
             y += 1;
-            for (key, text, things) in section.rows {
+            for (names, text, things) in section.rows {
+                let key = keymap.row_keys(names);
                 let key =
                     Span::styled(format!("{key:>keys_width$}"), Style::new().fg(AMBER).bold());
                 put(buffer, inner, x, y, vec![key]);

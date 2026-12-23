@@ -24,6 +24,7 @@ use ratatui::crossterm::{cursor, execute, queue};
 use crate::app::{App, Level};
 use crate::edits::HOLD;
 use crate::folds;
+use crate::keys::Keymap;
 use crate::model::{self, Snapshot};
 use crate::ui;
 use crate::writes::{self, Write as Change};
@@ -161,7 +162,7 @@ impl Drop for Guard {
     }
 }
 
-pub fn run(path: PathBuf, things: Box<dyn writes::Sender>) -> io::Result<()> {
+pub fn run(path: PathBuf, keys: Keymap, things: Box<dyn writes::Sender>) -> io::Result<()> {
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         // Whichever thread it was, don't carry on half alive.
@@ -184,6 +185,7 @@ pub fn run(path: PathBuf, things: Box<dyn writes::Sender>) -> io::Result<()> {
 
     let mut app = App::new(Arc::default());
     app.loading = true;
+    app.keys = keys;
     let folds_file = folds::path();
     if let Some(file) = &folds_file {
         app.folded = folds::load(file);

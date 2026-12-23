@@ -1,5 +1,8 @@
-//! What each key does, and the text of the Keys page. Keep the two in line,
-//! along with the table in the README.
+//! Which keys do what, the text of the Keys page, and the user's own keys.
+//! Keep the names and the default keys in line with the README.
+
+use std::path::PathBuf;
+use std::{env, fs, io};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -41,124 +44,348 @@ pub enum Action {
     Refresh,
     Help,
     Quit,
-    /// Wait for the second key of a sequence.
-    Sequence(char),
 }
 
 use Action::*;
 
-type Choice = (char, &'static str, Action);
+/// Name in the settings file, default keys, hint while waiting for the rest of
+/// a sequence, and what it does.
+type Command = (&'static str, &'static str, &'static str, Action);
 
-/// The keys that can follow `first`, with the hint shown while waiting.
-pub fn sequence(first: char) -> &'static [Choice] {
-    match first {
-        'g' => &[
-            ('g', "top", Top),
-            ('i', "inbox", Go(Builtin::Inbox)),
-            ('t', "today", Go(Builtin::Today)),
-            ('u', "upcoming", Go(Builtin::Upcoming)),
-            ('a', "anytime", Go(Builtin::Anytime)),
-            ('s', "someday", Go(Builtin::Someday)),
-            ('l', "logbook", Go(Builtin::Logbook)),
-            ('p', "project/area…", Jump),
-            ('x', "open in Things", OpenInThings),
-        ],
-        's' => &[
-            ('t', "today", Schedule("today")),
-            ('e', "evening", Schedule("evening")),
-            ('a', "anytime", Schedule("anytime")),
-            ('s', "someday", Schedule("someday")),
-            ('d', "date…", PickDate),
-        ],
-        'y' => &[('y', "duplicate", Duplicate)],
-        'd' => &[('d', "delete (to Trash)", Delete)],
-        _ => &[],
+pub const COMMANDS: &[Command] = &[
+    ("down", "j down", "down", Cursor(1)),
+    ("up", "k up", "up", Cursor(-1)),
+    ("half-page-down", "ctrl+d", "half a page down", HalfPage(1)),
+    ("half-page-up", "ctrl+u", "half a page up", HalfPage(-1)),
+    ("page-down", "pagedown", "page down", HalfPage(2)),
+    ("page-up", "pageup", "page up", HalfPage(-2)),
+    ("top", "gg home alt+up", "top", Top),
+    ("bottom", "G end alt+down", "bottom", Bottom),
+    ("sidebar", "h", "sidebar", PaneLeft),
+    ("list", "l", "list", PaneRight),
+    ("next-pane", "tab", "next pane", NextPane),
+    ("go-inbox", "gi 1", "inbox", Go(Builtin::Inbox)),
+    ("go-today", "gt 2", "today", Go(Builtin::Today)),
+    ("go-upcoming", "gu 3", "upcoming", Go(Builtin::Upcoming)),
+    ("go-anytime", "ga 4", "anytime", Go(Builtin::Anytime)),
+    ("go-someday", "gs 5", "someday", Go(Builtin::Someday)),
+    ("go-logbook", "gl 6", "logbook", Go(Builtin::Logbook)),
+    ("go-to", "gp", "project/area…", Jump),
+    ("show-in-things", "gx", "open in Things", OpenInThings),
+    ("parent", "L", "parent list", Parent),
+    ("back", "ctrl+o left", "back", Back),
+    ("open", "enter right", "open", Enter),
+    ("search", "/", "search", Search),
+    ("new", "o n", "new", New),
+    ("rename", "i", "rename", Rename),
+    ("done", "space", "done", Complete),
+    ("cancel", "X", "cancel", Cancel),
+    ("duplicate", "yy", "duplicate", Duplicate),
+    ("delete", "dd", "delete (to Trash)", Delete),
+    ("move", "m", "move", Move),
+    ("tags", "t", "tags", Tags),
+    ("schedule-today", "st", "today", Schedule("today")),
+    ("schedule-evening", "se", "evening", Schedule("evening")),
+    ("schedule-anytime", "sa", "anytime", Schedule("anytime")),
+    ("schedule-someday", "ss", "someday", Schedule("someday")),
+    ("schedule-date", "sd", "date…", PickDate),
+    ("start-next-day", "]", "start +1 day", ShiftStart(1)),
+    ("start-previous-day", "[", "start -1 day", ShiftStart(-1)),
+    ("start-next-week", "}", "start +1 week", ShiftStart(7)),
+    ("start-previous-week", "{", "start -1 week", ShiftStart(-7)),
+    ("deadline", "D", "deadline", Deadline),
+    (
+        "deadline-next-day",
+        ".",
+        "deadline +1 day",
+        ShiftDeadline(1),
+    ),
+    (
+        "deadline-previous-day",
+        ",",
+        "deadline -1 day",
+        ShiftDeadline(-1),
+    ),
+    (
+        "deadline-next-week",
+        ">",
+        "deadline +1 week",
+        ShiftDeadline(7),
+    ),
+    (
+        "deadline-previous-week",
+        "<",
+        "deadline -1 week",
+        ShiftDeadline(-7),
+    ),
+    ("details", "K", "details", Details),
+    ("toggle-details", "I", "details pane", ToggleDetails),
+    ("toggle-sidebar", "b", "sidebar", ToggleSidebar),
+    ("fold", "f", "fold/unfold area", ToggleFold),
+    ("refresh", "ctrl+r", "refresh", Refresh),
+    ("help", "?", "keys", Help),
+    ("quit", "q ctrl+q", "quit", Quit),
+];
+
+/// One key press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Press {
+    code: KeyCode,
+    ctrl: bool,
+    alt: bool,
+}
+
+impl From<KeyEvent> for Press {
+    fn from(key: KeyEvent) -> Self {
+        Press {
+            code: key.code,
+            ctrl: key.modifiers.contains(KeyModifiers::CONTROL),
+            alt: key.modifiers.contains(KeyModifiers::ALT),
+        }
     }
 }
 
-pub fn sequence_hint(first: char) -> String {
-    let choices: Vec<String> = sequence(first)
-        .iter()
-        .map(|(key, hint, _)| format!("{key} {hint}"))
-        .collect();
-    format!("{first} …  {}", choices.join("  "))
+/// Keys with a name: how the settings file spells them, and the Keys page.
+const NAMED: &[(&str, &str, KeyCode)] = &[
+    ("space", "space", KeyCode::Char(' ')),
+    ("enter", "enter", KeyCode::Enter),
+    ("tab", "tab", KeyCode::Tab),
+    ("backspace", "⌫", KeyCode::Backspace),
+    ("delete", "del", KeyCode::Delete),
+    ("up", "↑", KeyCode::Up),
+    ("down", "↓", KeyCode::Down),
+    ("left", "←", KeyCode::Left),
+    ("right", "→", KeyCode::Right),
+    ("home", "home", KeyCode::Home),
+    ("end", "end", KeyCode::End),
+    ("pageup", "pgup", KeyCode::PageUp),
+    ("pagedown", "pgdn", KeyCode::PageDown),
+];
+
+/// `x`, `space`, `ctrl+x`, `alt+x`, or two characters to press in turn.
+fn parse_keys(text: &str) -> Result<Vec<Press>, String> {
+    let (mut rest, mut ctrl, mut alt) = (text, false, false);
+    loop {
+        if let Some(after) = rest.strip_prefix("ctrl+") {
+            (rest, ctrl) = (after, true);
+        } else if let Some(after) = rest.strip_prefix("alt+") {
+            (rest, alt) = (after, true);
+        } else {
+            break;
+        }
+    }
+    let press = |code| Press { code, ctrl, alt };
+    if let Some((_, _, code)) = NAMED.iter().find(|(name, _, _)| *name == rest) {
+        return Ok(vec![press(*code)]);
+    }
+    let chars: Vec<char> = rest.chars().collect();
+    match chars[..] {
+        ['c'] if ctrl => Err("ctrl+c always quits".into()),
+        // Terminals don't tell ctrl+D from ctrl+d.
+        [c] if ctrl => Ok(vec![press(KeyCode::Char(c.to_ascii_lowercase()))]),
+        [c] => Ok(vec![press(KeyCode::Char(c))]),
+        [_, _] if !ctrl && !alt => Ok(chars.iter().map(|c| press(KeyCode::Char(*c))).collect()),
+        _ => Err(format!("there is no key '{text}'")),
+    }
 }
 
-pub fn action(key: KeyEvent) -> Option<Action> {
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    let alt = key.modifiers.contains(KeyModifiers::ALT);
-    Some(match key.code {
-        KeyCode::Char('d') if ctrl => HalfPage(1),
-        KeyCode::Char('u') if ctrl => HalfPage(-1),
-        KeyCode::Char('o') if ctrl => Back,
-        KeyCode::Char('r') if ctrl => Refresh,
-        KeyCode::Char('q') if ctrl => Quit,
-        _ if ctrl => return None,
-        KeyCode::Up if alt => Top,
-        KeyCode::Down if alt => Bottom,
-        KeyCode::Char('j') | KeyCode::Down => Cursor(1),
-        KeyCode::Char('k') | KeyCode::Up => Cursor(-1),
-        KeyCode::PageDown => HalfPage(2),
-        KeyCode::PageUp => HalfPage(-2),
-        KeyCode::Home => Top,
-        KeyCode::End | KeyCode::Char('G') => Bottom,
-        KeyCode::Char('h') => PaneLeft,
-        KeyCode::Char('l') => PaneRight,
-        KeyCode::Tab => NextPane,
-        KeyCode::Left => Back,
-        KeyCode::Right | KeyCode::Enter => Enter,
-        KeyCode::Char('o' | 'n') => New,
-        KeyCode::Char('i') => Rename,
-        KeyCode::Char(' ') => Complete,
-        KeyCode::Char('X') => Cancel,
-        KeyCode::Char('m') => Move,
-        KeyCode::Char('T') => Tags,
-        KeyCode::Char(']') => ShiftStart(1),
-        KeyCode::Char('[') => ShiftStart(-1),
-        KeyCode::Char('}') => ShiftStart(7),
-        KeyCode::Char('{') => ShiftStart(-7),
-        KeyCode::Char('D') => Deadline,
-        KeyCode::Char('.') => ShiftDeadline(1),
-        KeyCode::Char(',') => ShiftDeadline(-1),
-        KeyCode::Char('>') => ShiftDeadline(7),
-        KeyCode::Char('<') => ShiftDeadline(-7),
-        KeyCode::Char('1') => Go(Builtin::Inbox),
-        KeyCode::Char('2') => Go(Builtin::Today),
-        KeyCode::Char('3') => Go(Builtin::Upcoming),
-        KeyCode::Char('4') => Go(Builtin::Anytime),
-        KeyCode::Char('5') => Go(Builtin::Someday),
-        KeyCode::Char('6') => Go(Builtin::Logbook),
-        KeyCode::Char('L') => Parent,
-        KeyCode::Char('/') => Search,
-        KeyCode::Char('K') => Details,
-        KeyCode::Char('I') => ToggleDetails,
-        KeyCode::Char('b') => ToggleSidebar,
-        KeyCode::Char('f') => ToggleFold,
-        KeyCode::Char('?') => Help,
-        KeyCode::Char('q') => Quit,
-        KeyCode::Char(first @ ('g' | 's' | 'y' | 'd')) => Sequence(first),
-        _ => return None,
-    })
+fn show(keys: &[Press]) -> String {
+    let one = |press: &Press| {
+        let name = match press.code {
+            KeyCode::Char(c) if c != ' ' => c.to_string(),
+            code => NAMED
+                .iter()
+                .find(|(_, _, named)| *named == code)
+                .map_or_else(String::new, |(_, short, _)| short.to_string()),
+        };
+        let ctrl = if press.ctrl { "^" } else { "" };
+        let alt = if press.alt { "⌥" } else { "" };
+        format!("{ctrl}{alt}{name}")
+    };
+    keys.iter().map(one).collect()
+}
+
+/// One can't be typed without the other getting in the way.
+fn clash(a: &[Press], b: &[Press]) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+pub enum Match {
+    Action(Action),
+    /// The start of a sequence.
+    Partial,
+    Nothing,
+}
+
+pub struct Keymap(Vec<(Vec<Press>, &'static Command)>);
+
+impl Default for Keymap {
+    fn default() -> Self {
+        Keymap::parse("").expect("the default keys are valid")
+    }
+}
+
+impl Keymap {
+    /// The defaults with the user's lines (`command = key key`) on top. A line
+    /// replaces all keys of its command, and takes its keys from the defaults
+    /// of others.
+    pub fn parse(settings: &str) -> Result<Keymap, String> {
+        let mut own: Vec<(&str, Vec<Vec<Press>>)> = Vec::new();
+        for (n, line) in settings.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let wrong = |what: String| format!("line {}: {what}", n + 1);
+            let (name, keys) = line
+                .split_once('=')
+                .ok_or_else(|| wrong("write it like 'new = o n'".into()))?;
+            let name = name.trim();
+            if !COMMANDS.iter().any(|c| c.0 == name) {
+                return Err(wrong(format!("there is no command '{name}'")));
+            }
+            if own.iter().any(|(other, _)| *other == name) {
+                return Err(wrong(format!("'{name}' is already set above")));
+            }
+            let mut parsed: Vec<Vec<Press>> = Vec::new();
+            for text in keys.split_whitespace() {
+                let keys = parse_keys(text).map_err(wrong)?;
+                let taken = own
+                    .iter()
+                    .flat_map(|(other, keys)| keys.iter().map(move |k| (*other, k)))
+                    .chain(parsed.iter().map(|k| (name, k)))
+                    .find(|(_, k)| clash(k, &keys));
+                if let Some((other, theirs)) = taken {
+                    let theirs = show(theirs);
+                    return Err(wrong(format!(
+                        "'{text}' gets in the way of '{theirs}' for '{other}'"
+                    )));
+                }
+                parsed.push(keys);
+            }
+            own.push((name, parsed));
+        }
+
+        let mut bindings = Vec::new();
+        for command in COMMANDS {
+            let keys = match own.iter().find(|(name, _)| *name == command.0) {
+                Some((_, keys)) => keys.clone(),
+                None => {
+                    let defaults: Result<Vec<_>, _> =
+                        command.1.split_whitespace().map(parse_keys).collect();
+                    let mut defaults = defaults?;
+                    let taken = |d: &[Press]| own.iter().any(|o| o.1.iter().any(|k| clash(k, d)));
+                    defaults.retain(|d| !taken(d));
+                    defaults
+                }
+            };
+            bindings.extend(keys.into_iter().map(|k| (k, command)));
+        }
+        Ok(Keymap(bindings))
+    }
+
+    pub fn find(&self, pressed: &[Press]) -> Match {
+        match self.0.iter().find(|(keys, _)| keys.starts_with(pressed)) {
+            Some((keys, command)) if keys.len() == pressed.len() => Match::Action(command.3),
+            Some(_) => Match::Partial,
+            None => Match::Nothing,
+        }
+    }
+
+    /// What can follow the keys pressed so far.
+    pub fn hint(&self, pressed: &[Press]) -> String {
+        let choices: Vec<String> = self
+            .0
+            .iter()
+            .filter(|(keys, _)| keys.starts_with(pressed))
+            .map(|(keys, command)| format!("{} {}", show(&keys[pressed.len()..]), command.2))
+            .collect();
+        format!("{} …  {}", show(pressed), choices.join("  "))
+    }
+
+    fn keys_of(&self, name: &str) -> impl Iterator<Item = &[Press]> {
+        self.0
+            .iter()
+            .filter(move |(_, command)| command.0 == name)
+            .map(|(keys, _)| &keys[..])
+    }
+
+    /// The keys for a row of the Keys page: up to two for a single command,
+    /// otherwise the first of each.
+    pub fn row_keys(&self, names: &[&str]) -> String {
+        let each = if names.len() == 1 { 2 } else { 1 };
+        let keys: Vec<String> = names
+            .iter()
+            .flat_map(|name| self.keys_of(name).take(each))
+            .map(show)
+            .collect();
+        if keys.is_empty() {
+            "–".into()
+        } else {
+            keys.join(" ")
+        }
+    }
+
+    /// The keys at the bottom of the screen, with their labels.
+    pub fn footer(&self) -> Vec<(String, &'static str)> {
+        let key = |name: &str| match name.strip_suffix('*') {
+            // The key that starts the sequences of a group of commands.
+            Some(group) => self
+                .0
+                .iter()
+                .find(|(keys, command)| command.0.starts_with(group) && keys.len() > 1)
+                .map(|(keys, _)| show(&keys[..1])),
+            None => self.keys_of(name).next().map(show),
+        };
+        FOOTER
+            .iter()
+            .filter_map(|(name, label)| Some((key(name)?, *label)))
+            .collect()
+    }
+}
+
+/// The user's own keys, if they made a settings file.
+pub fn path() -> Option<PathBuf> {
+    Some(env::home_dir()?.join(".config/things-tui-rs/keys.conf"))
+}
+
+pub fn load() -> Result<Keymap, String> {
+    let Some(path) = path() else {
+        return Ok(Keymap::default());
+    };
+    let settings = match fs::read_to_string(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        other => other.map_err(|e| format!("{}: {e}", path.display()))?,
+    };
+    Keymap::parse(&settings).map_err(|e| format!("{}, {e}", path.display()))
+}
+
+/// Every command with its default keys, in the form of the settings file.
+pub fn defaults() -> String {
+    COMMANDS
+        .iter()
+        .map(|(name, keys, _, _)| format!("{name} = {keys}\n"))
+        .collect()
 }
 
 /// Shown at the bottom while the lists have the keyboard.
-pub const FOOTER: &[(&str, &str)] = &[
-    ("o", "New"),
-    ("space", "Done"),
-    ("i", "Rename"),
-    ("m", "Move"),
-    ("T", "Tags"),
-    ("s", "Schedule…"),
-    ("g", "Go to…"),
-    ("/", "Search"),
-    ("?", "Keys"),
-    ("q", "Quit"),
+const FOOTER: &[(&str, &str)] = &[
+    ("new", "New"),
+    ("done", "Done"),
+    ("rename", "Rename"),
+    ("move", "Move"),
+    ("tags", "Tags"),
+    ("schedule-*", "Schedule…"),
+    ("go-*", "Go to…"),
+    ("search", "Search"),
+    ("help", "Keys"),
+    ("quit", "Quit"),
 ];
 
 pub struct Section {
     pub title: &'static str,
-    /// Keys, what they do, and the Things shortcut.
-    pub rows: &'static [(&'static str, &'static str, &'static str)],
+    /// Commands, what they do, and the Things shortcut.
+    pub rows: &'static [(&'static [&'static str], &'static str, &'static str)],
 }
 
 /// The Keys page: two columns of at most 22 rows, so it fits a 24-row terminal.
@@ -167,33 +394,44 @@ pub const HELP: [&[Section]; 2] = [
         Section {
             title: "MOVE",
             rows: &[
-                ("j k", "Down / up", "↓ ↑"),
-                ("h l", "Sidebar / list", ""),
-                ("gg G", "Top / bottom", "⌥↑ ⌥↓"),
-                ("^d ^u", "Half page down / up", ""),
-                ("/", "Search", "⌘F"),
+                (&["down", "up"], "Down / up", "↓ ↑"),
+                (&["sidebar", "list"], "Sidebar / list", ""),
+                (&["top", "bottom"], "Top / bottom", "⌥↑ ⌥↓"),
+                (
+                    &["half-page-down", "half-page-up"],
+                    "Half page down / up",
+                    "",
+                ),
+                (&["search"], "Search", "⌘F"),
             ],
         },
         Section {
             title: "GO TO",
             rows: &[
-                ("gi gt gu", "Inbox, Today, Upcoming", "⌘1–⌘3"),
-                ("ga gs gl", "Anytime, Someday, Logbook", "⌘4–⌘6"),
-                ("1–6", "Same lists by number", ""),
-                ("gp", "Project or area…", "⇧⌘O"),
-                ("L", "Parent list", "⌘L"),
-                ("ctrl+o", "Back", "⌘←"),
-                ("gx", "Show in Things", ""),
+                (
+                    &["go-inbox", "go-today", "go-upcoming"],
+                    "Inbox, Today, Upcoming",
+                    "⌘1–⌘3",
+                ),
+                (
+                    &["go-anytime", "go-someday", "go-logbook"],
+                    "Anytime, Someday, Logbook",
+                    "⌘4–⌘6",
+                ),
+                (&["go-to"], "Project or area…", "⇧⌘O"),
+                (&["parent"], "Parent list", "⌘L"),
+                (&["back"], "Back", "⌘←"),
+                (&["show-in-things"], "Show in Things", ""),
             ],
         },
         Section {
             title: "VIEW",
             rows: &[
-                ("K I", "Details pop-up / pane", ""),
-                ("f", "Fold / unfold area", ""),
-                ("b", "Sidebar on/off", "⌘/"),
-                ("ctrl+r", "Refresh", ""),
-                ("? q", "Keys / quit", ""),
+                (&["details", "toggle-details"], "Details pop-up / pane", ""),
+                (&["fold"], "Fold / unfold area", ""),
+                (&["toggle-sidebar"], "Sidebar on/off", "⌘/"),
+                (&["refresh"], "Refresh", ""),
+                (&["help", "quit"], "Keys / quit", ""),
             ],
         },
     ],
@@ -201,28 +439,52 @@ pub const HELP: [&[Section]; 2] = [
         Section {
             title: "EDIT",
             rows: &[
-                ("o n", "New to-do", "⌘N"),
-                ("i", "Rename", "Return"),
-                ("enter", "Open project / rename", "Return"),
-                ("space", "Done, again to reopen", "⌘K"),
-                ("X", "Cancel", "⌥⌘K"),
-                ("yy", "Duplicate", "⌘D"),
-                ("dd", "Delete (to Trash)", "⌫"),
-                ("m", "Move to…", "⇧⌘M"),
-                ("T", "Edit tags", "⇧⌘T"),
+                (&["new"], "New to-do", "⌘N"),
+                (&["rename"], "Rename", "Return"),
+                (&["open"], "Open project / rename", "Return"),
+                (&["done"], "Done, again to reopen", "⌘K"),
+                (&["cancel"], "Cancel", "⌥⌘K"),
+                (&["duplicate"], "Duplicate", "⌘D"),
+                (&["delete"], "Delete (to Trash)", "⌫"),
+                (&["move"], "Move to…", "⇧⌘M"),
+                (&["tags"], "Edit tags", "⇧⌘T"),
             ],
         },
         Section {
             title: "SCHEDULE",
             rows: &[
-                ("st se", "Today / This Evening", "⌘T ⌘E"),
-                ("sa ss", "Anytime / Someday", "⌘R ⌘O"),
-                ("sd", "Pick a date…", "⌘S"),
-                ("] [", "Start date ±1 day", "⌃] ⌃["),
-                ("} {", "Start date ±1 week", "⌃⇧] ⌃⇧["),
-                ("D", "Deadline…", "⇧⌘D"),
-                (". ,", "Deadline ±1 day", "⌃. ⌃,"),
-                ("> <", "Deadline ±1 week", "⌃⇧. ⌃⇧,"),
+                (
+                    &["schedule-today", "schedule-evening"],
+                    "Today / This Evening",
+                    "⌘T ⌘E",
+                ),
+                (
+                    &["schedule-anytime", "schedule-someday"],
+                    "Anytime / Someday",
+                    "⌘R ⌘O",
+                ),
+                (&["schedule-date"], "Pick a date…", "⌘S"),
+                (
+                    &["start-next-day", "start-previous-day"],
+                    "Start date ±1 day",
+                    "⌃] ⌃[",
+                ),
+                (
+                    &["start-next-week", "start-previous-week"],
+                    "Start date ±1 week",
+                    "⌃⇧] ⌃⇧[",
+                ),
+                (&["deadline"], "Deadline…", "⇧⌘D"),
+                (
+                    &["deadline-next-day", "deadline-previous-day"],
+                    "Deadline ±1 day",
+                    "⌃. ⌃,",
+                ),
+                (
+                    &["deadline-next-week", "deadline-previous-week"],
+                    "Deadline ±1 week",
+                    "⌃⇧. ⌃⇧,",
+                ),
             ],
         },
     ],

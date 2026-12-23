@@ -1,13 +1,14 @@
 use std::process::ExitCode;
 
 use things_rs::writes::SystemSender;
-use things_rs::{model, runtime};
+use things_rs::{keys, model, runtime};
 
 const HELP: &str = "Terminal UI for Things 3.
 
-Usage: things-rs [--help | --version]
+Usage: things-rs [--help | --version | --keys]
 
-Press ? in the app for the keys.
+Press ? in the app for the keys. To change some, put lines like 'new = o n' in
+~/.config/things-tui-rs/keys.conf; --keys prints all commands and default keys.
 
 Environment:
   THINGSDB               path to the Things database, if it isn't in the usual place
@@ -20,6 +21,10 @@ fn main() -> ExitCode {
             println!("things-rs {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
+        Some("--keys") => {
+            print!("{}", keys::defaults());
+            return ExitCode::SUCCESS;
+        }
         Some("--help" | "-h") => {
             println!("{HELP}");
             return ExitCode::SUCCESS;
@@ -29,6 +34,13 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
+    let keymap = match keys::load() {
+        Ok(keymap) => keymap,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let Some(path) = model::database_path() else {
         eprintln!(
             "Couldn't find the Things 3 database. This runs on the Mac where Things is \
@@ -36,7 +48,7 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    match runtime::run(path, Box::new(SystemSender)) {
+    match runtime::run(path, keymap, Box::new(SystemSender)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("things-rs: {e}");

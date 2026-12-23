@@ -3,7 +3,7 @@ mod common;
 use common::{Db, app, day, packed, press, selected, shown};
 use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers};
 use things_rs::app::{App, Builtin, Focus, Key, Level, Popup};
-use things_rs::keys;
+use things_rs::keys::{self, Keymap};
 use things_rs::model::{Kind, Status};
 use things_rs::writes::Write;
 
@@ -91,9 +91,9 @@ fn an_unknown_second_key_only_cancels() {
     for second in ["x", "\x1b", "q", "^d", " "] {
         let mut app = app(&db);
         press(&mut app, "s");
-        assert!(keys::sequence_hint(app.pending.unwrap()).contains("evening"));
+        assert!(app.keys.hint(&app.pending).contains("evening"));
         press(&mut app, second);
-        assert!(app.pending.is_none() && app.outbox.is_empty() && !app.quit);
+        assert!(app.pending.is_empty() && app.outbox.is_empty() && !app.quit);
         press(&mut app, "j");
         assert_eq!(selected(&app), "VENUE");
     }
@@ -195,8 +195,8 @@ fn dates_tags_and_deadlines_ask_first() {
     for (keys, uuid, change) in [
         ("sdtomorrow\n", "BRIEF", "when=tomorrow"),
         ("jD2030-01-02\n", "VENUE", "deadline=2030-01-02"),
-        ("jjT, #new\n", "MILK", "tags=errand%2Cchores%2Cnew"),
-        ("jjT^u\n", "MILK", "tags="),
+        ("jjt, #new\n", "MILK", "tags=errand%2Cchores%2Cnew"),
+        ("jjt^u\n", "MILK", "tags="),
     ] {
         let mut app = app(&db);
         press(&mut app, keys);
@@ -341,7 +341,7 @@ fn pasted_text_cant_press_keys() {
 #[test]
 fn an_empty_database_is_fine() {
     let mut app = App::new(Default::default());
-    press(&mut app, "jkGgg^d^u iXyymTDsd[.KhjGLl");
+    press(&mut app, "jkGgg^d^u iXyymtDsd[.KhjGLl");
     press(&mut app, "\x1bq");
     assert!(app.quit && app.outbox.is_empty());
 }
@@ -552,4 +552,68 @@ fn folds_survive_a_restart() {
     assert_eq!(second.folded, first.folded);
     assert!(!in_sidebar(&second, &Key::Project("PROJ-LAUNCH".into())));
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+fn with_keys(db: &Db, settings: &str) -> App {
+    let mut app = app(db);
+    app.keys = Keymap::parse(settings).unwrap();
+    app
+}
+
+#[test]
+fn your_own_keys_replace_the_default_ones() {
+    let db = Db::new();
+    let settings = "# mine\n\nquit = Q\nfold = zz ctrl+f\nnew =\nsearch = f\n";
+    let mut app = with_keys(&db, settings);
+    press(&mut app, "qon");
+    assert!(!app.quit && app.prompt.is_none(), "the old keys are gone");
+    press(&mut app, "j");
+    assert_eq!(selected(&app), "VENUE", "the rest stays");
+    press(&mut app, "gpwork\nzz");
+    assert!(app.folds_changed);
+    app.folds_changed = false;
+    press(&mut app, "^f");
+    assert!(app.folds_changed);
+    press(&mut app, "f");
+    assert!(app.prompt.is_some());
+    press(&mut app, "\x1bQ");
+    assert!(app.quit);
+}
+
+#[test]
+fn a_key_you_take_is_gone_from_the_defaults() {
+    let db = Db::new();
+    // g alone can't work if it also starts sequences.
+    let mut app = with_keys(&db, "help = g");
+    press(&mut app, "g");
+    assert!(app.popup.is_some());
+    press(&mut app, "\x1b1");
+    assert_eq!(app.current, Key::Builtin(Builtin::Inbox));
+    // And the other way round.
+    let mut app = with_keys(&db, "done = jj");
+    press(&mut app, "j");
+    assert_eq!(selected(&app), "BRIEF");
+    assert!(!app.pending.is_empty());
+}
+
+#[test]
+fn mistakes_in_your_keys_are_explained() {
+    for (settings, message) in [
+        ("fold f", "line 1: write it like 'new = o n'"),
+        ("\nflod = f", "line 2: there is no command 'flod'"),
+        ("fold = ctl+f", "line 1: there is no key 'ctl+f'"),
+        ("fold = ctrl+c", "line 1: ctrl+c always quits"),
+        ("fold = f\nfold = F", "line 2: 'fold' is already set above"),
+        (
+            "fold = z\nnew = zz",
+            "line 2: 'zz' gets in the way of 'z' for 'fold'",
+        ),
+    ] {
+        assert_eq!(Keymap::parse(settings).err().as_deref(), Some(message));
+    }
+}
+
+#[test]
+fn the_default_keys_dont_clash_and_can_be_used_as_settings() {
+    assert!(Keymap::parse(&keys::defaults()).is_ok());
 }
