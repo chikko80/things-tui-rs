@@ -56,8 +56,8 @@ fn h_and_l_switch_panes_and_l_only_opens_projects() {
     press(&mut app, "j");
     assert_eq!(app.current, Key::Builtin(Builtin::Upcoming));
     press(&mut app, "G");
-    assert_eq!(app.current, Key::Area("AREA-HOME".into()));
-    press(&mut app, "kk"); // Launch, then Work
+    assert_eq!(app.current, Key::LogCompleted);
+    press(&mut app, "kkk"); // Home, Launch, then Work
     press(&mut app, "ll");
     assert_eq!(app.current, Key::Project("PROJ-LAUNCH".into()));
     press(&mut app, "^o");
@@ -619,19 +619,25 @@ fn the_default_keys_dont_clash_and_can_be_used_as_settings() {
 }
 
 #[test]
-fn log_completed_asks_first() {
+fn the_log_completed_button_asks_first() {
     let db = Db::new();
-    for (answer, sent) in [
-        ("\n", false),
-        ("\x1b", false),
-        ("n\n", false),
-        ("y\n", true),
+    for (answer, open, sent) in [
+        ("n", false, false),
+        ("\x1b", false, false),
+        ("\n", true, false),
+        ("y", false, true),
     ] {
         let mut app = app(&db);
-        press(&mut app, "C");
-        assert!(app.prompt.is_some() && app.outbox.is_empty());
+        press(&mut app, "hG");
+        assert_eq!(app.current, Key::LogCompleted);
+        assert!(app.popup.is_none() && app.outbox.is_empty());
+        press(&mut app, "\n");
+        assert!(app.popup.is_some() && app.outbox.is_empty());
         press(&mut app, answer);
-        assert!(app.prompt.is_none());
+        assert_eq!(app.popup.is_some(), open, "{answer:?}");
         assert_eq!(app.outbox == [Write::LogCompleted], sent, "{answer:?}");
     }
+    let mut app = app(&db);
+    press(&mut app, "C");
+    assert!(app.popup.is_none(), "no key of its own");
 }

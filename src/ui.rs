@@ -375,6 +375,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let hints = match (&app.prompt, &app.popup) {
         (Some(_), _) => vec![("enter".into(), "OK"), ("esc".into(), "Cancel")],
         (None, Some(Popup::Move(_))) => vec![("enter".into(), "Move"), ("esc".into(), "Cancel")],
+        (None, Some(Popup::LogCompleted)) => vec![("y".into(), "Yes"), ("n".into(), "No")],
         (None, Some(_)) => vec![("esc".into(), "Close")],
         (None, None) => app.keys.footer(),
     };
@@ -413,6 +414,18 @@ fn panel(frame: &mut Frame, screen: Rect, width: u16, height: u16) -> Rect {
 fn draw_popup(frame: &mut Frame, app: &mut App, screen: Rect) {
     match &mut app.popup {
         Some(Popup::Help) => draw_help(frame, &app.keys, screen),
+        Some(Popup::LogCompleted) => {
+            let inner = panel(frame, screen, 52, 5);
+            let question = vec![Span::raw("Move everything done to the Logbook?")];
+            put(frame.buffer_mut(), inner, inner.x, inner.y, question);
+            let answers = vec![
+                Span::styled("y", Style::new().fg(AMBER).bold()),
+                Span::raw(" Yes   "),
+                Span::styled("n", Style::new().fg(AMBER).bold()),
+                Span::raw(" No"),
+            ];
+            put(frame.buffer_mut(), inner, inner.x, inner.y + 2, answers);
+        }
         Some(Popup::Details { item, scroll }) => {
             let lines = style::detail_card(item, &app.snapshot);
             let height = wrapped_height(&lines, 74) as u16 + 2;

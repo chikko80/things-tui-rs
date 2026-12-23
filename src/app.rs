@@ -36,6 +36,8 @@ pub enum Key {
     Project(String),
     Area(String),
     Search(String),
+    /// The button at the end of the sidebar.
+    LogCompleted,
 }
 
 impl Key {
@@ -47,7 +49,9 @@ impl Key {
             Key::Builtin(Builtin::Someday) => Target::When("someday"),
             Key::Builtin(Builtin::Inbox | Builtin::Upcoming) => Target::Inbox,
             Key::Project(uuid) | Key::Area(uuid) => Target::List(uuid.clone()),
-            Key::Builtin(Builtin::Logbook | Builtin::Trash) | Key::Search(_) => return None,
+            Key::Builtin(Builtin::Logbook | Builtin::Trash)
+            | Key::Search(_)
+            | Key::LogCompleted => return None,
         })
     }
 }
@@ -87,7 +91,6 @@ enum Ask {
     Tags(Item),
     Search,
     Jump,
-    LogCompleted,
 }
 
 /// A line of text being typed.
@@ -209,7 +212,12 @@ impl MovePicker {
 
 pub enum Popup {
     Help,
-    Details { item: Item, scroll: u16 },
+    /// Asks before moving everything done to the Logbook.
+    LogCompleted,
+    Details {
+        item: Item,
+        scroll: u16,
+    },
     Move(MovePicker),
 }
 
@@ -404,6 +412,13 @@ impl App {
                 self.sources.push(project(p, false));
             }
         }
+        self.sources.push(Source {
+            key: Key::LogCompleted,
+            label: "Log Completed".into(),
+            count: 0,
+            gap: true,
+            area: None,
+        });
         if let Some(source) = self.sources.iter().find(|s| s.key == self.current) {
             self.label = source.label.clone();
         }
@@ -422,6 +437,7 @@ impl App {
             Key::Project(uuid) => groups::by_heading(s.project_todos(uuid)),
             Key::Area(uuid) => groups::single(s.area_items(uuid)),
             Key::Search(query) => groups::by_location(s.search(query)),
+            Key::LogCompleted => Vec::new(),
         }
     }
 
@@ -650,6 +666,14 @@ impl App {
     fn popup_key(&mut self, key: KeyEvent) {
         let close = match (&mut self.popup, key.code) {
             (Some(Popup::Help), KeyCode::Char('?' | 'q') | KeyCode::Esc) => true,
+            (Some(Popup::LogCompleted), code) => match code {
+                KeyCode::Char('y' | 'Y') => {
+                    self.log_completed();
+                    true
+                }
+                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => true,
+                _ => false,
+            },
             (Some(Popup::Details { scroll, .. }), code) => match code {
                 KeyCode::Char('j') | KeyCode::Down => {
                     *scroll = scroll.saturating_add(1);
@@ -725,6 +749,7 @@ impl App {
             Action::Jump => self.ask(Ask::Jump, "Go to list, project or area", ""),
             Action::Parent => self.show_parent(),
             Action::Back => self.go_back(),
+            Action::Enter if self.current == Key::LogCompleted => self.act(Action::LogCompleted),
             Action::Enter if self.focus == Focus::List => self.enter(),
             Action::Enter => {}
             Action::OpenInThings => self.open_in_things(),
@@ -742,10 +767,7 @@ impl App {
                     self.change(&item, Change::Trash, message);
                 }
             }
-            Action::LogCompleted => {
-                let question = "Move everything that is done to the Logbook? Type y";
-                self.ask(Ask::LogCompleted, question, "");
-            }
+            Action::LogCompleted => self.popup = Some(Popup::LogCompleted),
             Action::Duplicate => {
                 if let Some(item) = self.editable() {
                     let message = format!("Duplicated '{}'", item.title);
@@ -957,6 +979,7 @@ impl App {
         let find = |test: fn(&str, &str) -> bool| {
             self.sources
                 .iter()
+                .filter(|s| s.key != Key::LogCompleted)
                 .find(|s| test(&s.label.to_lowercase(), &needle))
         };
         let found =
@@ -977,6 +1000,7 @@ impl App {
         let url = match (self.selected(), &self.current) {
             (Some(item), _) => writes::show(&item.uuid),
             (None, Key::Search(query)) => writes::search(query),
+            (None, Key::LogCompleted) => writes::show("logbook"),
             (None, Key::Project(uuid) | Key::Area(uuid)) => writes::show(uuid),
             (None, Key::Builtin(_)) => writes::show(&self.label.to_lowercase()),
         };
@@ -1039,6 +1063,15 @@ impl App {
         let verb = if reopen { "Reopened" } else { "Completed" };
         let message = format!("{verb} '{}'", item.title);
         self.change(&item, Change::Completed(!reopen), message);
+    }
+
+    fn log_completed(&mut self) {
+        self.outbox.push(Write::LogCompleted);
+        // Don't keep showing what was just marked as done.
+        self.lingering.clear();
+        self.edits.clear();
+        self.rebuild();
+        self.notify(Level::Info, "Moved everything done to the Logbook");
     }
 
     fn cancel(&mut self) {
@@ -1132,7 +1165,6 @@ impl App {
                 "today, tomorrow, evening, anytime, someday, 2026-11-15, 2026-11-15@09:00"
             }
             Ask::Deadline(_) => "YYYY-MM-DD",
-            Ask::LogCompleted => "y",
             _ => "",
         };
         self.prompt = Some(Prompt {
@@ -1228,15 +1260,6 @@ impl App {
                 self.focus = Focus::List;
             }
             Ask::Jump => self.jump(&text),
-            Ask::LogCompleted if text.eq_ignore_ascii_case("y") => {
-                self.outbox.push(Write::LogCompleted);
-                // Don't keep showing what was just marked as done.
-                self.lingering.clear();
-                self.edits.clear();
-                self.rebuild();
-                self.notify(Level::Info, "Moved everything done to the Logbook");
-            }
-            Ask::LogCompleted => {}
         }
     }
 

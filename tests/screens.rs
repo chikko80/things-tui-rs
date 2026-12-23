@@ -149,7 +149,7 @@ fn any_size_draws_in_every_state() {
         ["a long note 日本語 ".repeat(40)],
     );
     for keys in [
-        "", "?", "K", "m", "i", "sd", "gu ", "b", "I", "gpwork\n", "gl",
+        "", "?", "K", "m", "i", "sd", "gu ", "b", "I", "gpwork\n", "gl", "hG", "hG\n",
     ] {
         let mut app = app(&db);
         press(&mut app, keys);
@@ -170,4 +170,19 @@ fn a_folded_area_shows_how_many_projects_it_hides() {
     let lines = screen(&mut app, 110, 40);
     assert!(line(&lines, "Work").contains("▸ 1"));
     assert!(!line(&lines, "Home").contains("▸"));
+}
+
+#[test]
+fn log_completed_is_at_the_end_of_the_sidebar() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "hG");
+    let lines = screen(&mut app, 110, 40);
+    line(&lines, "Log Completed");
+    line(&lines, "Press enter to move everything done");
+    press(&mut app, "\n");
+    let lines = screen(&mut app, 110, 40);
+    println!("{}", lines.join("\n"));
+    line(&lines, "Move everything done to the Logbook?");
+    line(&lines, "y Yes   n No");
 }

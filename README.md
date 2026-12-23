@@ -44,7 +44,6 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `space` / `X` | Done (again to reopen) / cancel |
 | `yy` | Duplicate |
 | `dd` | Delete: move to the Things Trash |
-| `C` | Log completed: move everything done to the Logbook (asks first) |
 | `m` | Move: pick a project or area from a list |
 | `t` | Edit tags |
 | `st` `se` `sa` `ss` | Schedule for Today / This Evening / Anytime / Someday |
@@ -58,6 +57,8 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `tab` | Next pane |
 | `ctrl+r` | Refresh |
 | `?` / `q` | Key help / quit |
+
+**Log Completed**, at the end of the sidebar, moves everything done to the Logbook: press `enter` on it, then `y`.
 
 Folded areas stay folded after a restart. They are kept in `~/Library/Application Support/things-tui-rs/folded-areas`.
 

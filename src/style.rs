@@ -191,6 +191,7 @@ pub fn list_icon(key: &Key) -> Span<'static> {
         Key::Project(_) => (i.project, PROJECT),
         Key::Area(_) => (i.area, AREA),
         Key::Search(_) => (i.search, MUTED),
+        Key::LogCompleted => (i.logbook, MUTED),
     };
     span(icon, colour)
 }
@@ -207,6 +208,7 @@ pub fn empty_message(key: &Key) -> &'static str {
         Key::Builtin(Builtin::Someday) => "No someday plans.",
         Key::Builtin(Builtin::Logbook) => "Nothing logged this month.",
         Key::Builtin(Builtin::Trash) => "Trash is empty.",
+        Key::LogCompleted => "Press enter to move everything done to the Logbook.",
         _ => "Nothing here.",
     }
 }
@@ -374,11 +376,14 @@ pub fn group_heading(label: &str, list: &Key) -> Span<'static> {
 
 pub fn banner(label: &str, list: &Key, count: usize) -> Line<'static> {
     let icon = list_icon(list);
-    Line::from(vec![
+    let mut spans = vec![
         Span::styled(format!(" {} ", icon.content), icon.style.bold()),
         bold(label, FG),
-        span(format!("   {}", plural(count as i64, "item")), FAINT),
-    ])
+    ];
+    if *list != Key::LogCompleted {
+        spans.push(span(format!("   {}", plural(count as i64, "item")), FAINT));
+    }
+    Line::from(spans)
 }
 
 /// `note` goes at the right edge.
