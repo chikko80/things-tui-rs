@@ -381,26 +381,22 @@ pub fn banner(label: &str, list: &Key, count: usize) -> Line<'static> {
     ])
 }
 
-pub fn sidebar_entry(label: &str, key: &Key, count: usize, max: usize) -> Spans {
-    let number = if count > 0 {
-        count.to_string()
-    } else {
-        String::new()
-    };
+/// `note` goes at the right edge.
+pub fn sidebar_entry(label: &str, key: &Key, note: String, max: usize) -> Spans {
     let name = if matches!(key, Key::Area(_)) {
         bold(label, FG)
     } else {
         span(label, FG)
     };
-    let room = max.saturating_sub(if count > 0 { number.len() + 1 } else { 0 });
+    let room = max.saturating_sub(if note.is_empty() { 0 } else { note.width() + 1 });
     let mut spans = truncate(
         vec![Span::raw(" "), list_icon(key), Span::raw("  "), name],
         room,
     );
-    if count > 0 {
-        let gap = max.saturating_sub(width(&spans) + number.len());
+    if !note.is_empty() {
+        let gap = max.saturating_sub(width(&spans) + note.width());
         spans.push(Span::raw(" ".repeat(gap)));
-        spans.push(span(number, MUTED));
+        spans.push(span(note, MUTED));
     }
     spans
 }

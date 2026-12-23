@@ -140,3 +140,13 @@ fn any_size_draws_in_every_state() {
         }
     }
 }
+
+#[test]
+fn a_folded_area_shows_how_many_projects_it_hides() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "gpwork\nfgt");
+    let lines = screen(&mut app, 110, 40);
+    assert!(line(&lines, "Work").contains("▸ 1"));
+    assert!(!line(&lines, "Home").contains("▸"));
+}

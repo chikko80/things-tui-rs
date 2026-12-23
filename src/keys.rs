@@ -37,6 +37,7 @@ pub enum Action {
     Details,
     ToggleDetails,
     ToggleSidebar,
+    ToggleFold,
     Refresh,
     Help,
     Quit,
@@ -132,6 +133,7 @@ pub fn action(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('K') => Details,
         KeyCode::Char('I') => ToggleDetails,
         KeyCode::Char('b') => ToggleSidebar,
+        KeyCode::Char('f') => ToggleFold,
         KeyCode::Char('?') => Help,
         KeyCode::Char('q') => Quit,
         KeyCode::Char(first @ ('g' | 's' | 'y' | 'd')) => Sequence(first),
@@ -187,8 +189,8 @@ pub const HELP: [&[Section]; 2] = [
         Section {
             title: "VIEW",
             rows: &[
-                ("K", "Details pop-up", ""),
-                ("I", "Details pane on/off", ""),
+                ("K I", "Details pop-up / pane", ""),
+                ("f", "Fold / unfold area", ""),
                 ("b", "Sidebar on/off", "⌘/"),
                 ("ctrl+r", "Refresh", ""),
                 ("? q", "Keys / quit", ""),

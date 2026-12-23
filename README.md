@@ -6,6 +6,8 @@ It reads the Things database on your Mac, read-only, and changes things through 
 
 This is an unofficial project, not affiliated with Cultured Code.
 
+![The Today list, with the sidebar on the left and details below (made-up to-dos)](docs/screenshot.png)
+
 ## Install
 
 You need macOS, Things 3 and [Rust](https://rustup.rs).
@@ -51,9 +53,27 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `.` `,` (`>` `<`) | Deadline +/- 1 day (1 week) |
 | `K` / `I` | Details pop-up / show or hide the details pane |
 | `b` | Show/hide sidebar |
+| `f` | Fold / unfold the area you are in |
 | `tab` | Next pane |
 | `ctrl+r` | Refresh |
 | `?` / `q` | Key help / quit |
+
+Folded areas stay folded after a restart. They are kept in `~/Library/Application Support/things-tui-rs/folded-areas`.
+
+## Speed
+
+Compared with the Python TUI it was ported from (a locally modified copy):
+
+| | things-tui-rs | Python |
+|---|---|---|
+| Start until the list shows | 14 ms | 233 ms |
+| `j` / `k` | 0.4 ms | 45 ms |
+| Switch to Today | 1.3 ms | 106 ms |
+| Switch to Anytime | 0.8 ms | 147 ms |
+| Switch to Logbook | 0.6 ms | 169 ms |
+| Memory | 16 MB | 55 MB |
+
+Times are medians, from the key press to the last output of the app, so without the time your terminal needs to draw. Measured on an M2 Max that was busy with other work, with a made-up database of about 5,000 items.
 
 ## How it works
 

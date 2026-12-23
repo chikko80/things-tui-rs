@@ -500,3 +500,56 @@ fn n_and_o_both_add_a_to_do() {
         assert_eq!(only_url(&app), "things:///add?title=Tea&when=today");
     }
 }
+
+fn in_sidebar(app: &App, key: &Key) -> bool {
+    let rows = app.sidebar_rows();
+    rows.iter().flatten().any(|n| app.sources[*n].key == *key)
+}
+
+#[test]
+fn f_folds_the_area_you_are_in() {
+    let db = Db::new();
+    let mut app = app(&db);
+    let (area, project) = (
+        Key::Area("AREA-WORK".into()),
+        Key::Project("PROJ-LAUNCH".into()),
+    );
+    press(&mut app, "f");
+    assert!(!app.folds_changed, "Today isn't in an area");
+    press(&mut app, "gplaunch\nf");
+    assert!(app.folds_changed);
+    assert_eq!(app.current, area);
+    assert!(!in_sidebar(&app, &project));
+    press(&mut app, "hj");
+    assert_eq!(app.current, Key::Area("AREA-HOME".into()), "j skips it");
+    press(&mut app, "k");
+    assert_eq!(app.current, area);
+
+    // Jumping into a folded area shows where you are.
+    press(&mut app, "gplaunch\n");
+    assert!(in_sidebar(&app, &project));
+    press(&mut app, "gt");
+    assert!(!in_sidebar(&app, &project));
+
+    app.set_snapshot(db.load());
+    assert!(!in_sidebar(&app, &project), "new data keeps it folded");
+    press(&mut app, "gpwork\nf");
+    assert!(in_sidebar(&app, &project));
+}
+
+#[test]
+fn folds_survive_a_restart() {
+    use things_rs::folds;
+    let folder = std::env::temp_dir().join(format!("things-rs-folds-{}", std::process::id()));
+    let file = folder.join("folded-areas");
+    assert!(folds::load(&file).is_empty());
+    let db = Db::new();
+    let mut first = app(&db);
+    press(&mut first, "gpwork\nf");
+    folds::save(&file, &first.folded).unwrap();
+    let mut second = app(&db);
+    second.folded = folds::load(&file);
+    assert_eq!(second.folded, first.folded);
+    assert!(!in_sidebar(&second, &Key::Project("PROJ-LAUNCH".into())));
+    std::fs::remove_dir_all(folder).unwrap();
+}

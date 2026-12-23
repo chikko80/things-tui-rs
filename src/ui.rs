@@ -8,7 +8,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Clear, Paragraph, Widget, Wrap};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, Focus, Level, ListRow, MovePicker, Popup, Toast};
+use crate::app::{App, Focus, Key, Level, ListRow, MovePicker, Popup, Toast};
 use crate::keys;
 use crate::style::{self, AMBER, BG, BLUE, FAINT, FG, MUTED, RED, RULE, SIDEBAR, Spans};
 
@@ -91,7 +91,15 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     for (y, row) in (list.y..).zip(visible) {
         let Some(n) = *row else { continue };
         let source = &app.sources[n];
-        let entry = style::sidebar_entry(&source.label, &source.key, source.count, 32);
+        let note = match &source.key {
+            Key::Area(uuid) if app.folded.contains(uuid) => match app.project_count(uuid) {
+                0 => String::new(),
+                hidden => format!("▸ {hidden}"),
+            },
+            _ if source.count > 0 => source.count.to_string(),
+            _ => String::new(),
+        };
+        let entry = style::sidebar_entry(&source.label, &source.key, note, 32);
         put(buffer, list, list.x, y, entry);
         if Some(n) == selected {
             let line = Rect {

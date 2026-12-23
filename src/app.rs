@@ -1,7 +1,7 @@
 //! What the app shows and how keys change it. Nothing here blocks: lists come
 //! from the in-memory snapshot, and changes are left in `outbox`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -59,6 +59,8 @@ pub struct Source {
     pub count: usize,
     /// A blank line goes above it in the sidebar.
     pub gap: bool,
+    /// The area a project is in.
+    pub area: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -257,6 +259,10 @@ pub struct App {
     pub areas: Areas,
     pub outbox: Vec<Write>,
     pub wants_reload: bool,
+    /// Areas whose projects are hidden in the sidebar.
+    pub folded: BTreeSet<String>,
+    /// `folded` has changed and should be saved.
+    pub folds_changed: bool,
     pub quit: bool,
     /// Nothing has been read yet.
     pub loading: bool,
@@ -292,6 +298,8 @@ impl App {
             areas: Areas::default(),
             outbox: Vec::new(),
             wants_reload: false,
+            folded: BTreeSet::new(),
+            folds_changed: false,
             quit: false,
             loading: false,
             history: Vec::new(),
@@ -367,6 +375,7 @@ impl App {
                 label: label.into(),
                 count,
                 gap,
+                area: None,
             })
             .into();
         let project = |p: &Item, gap| Source {
@@ -374,6 +383,7 @@ impl App {
             label: p.title.clone(),
             count: 0,
             gap,
+            area: p.area.as_ref().map(|a| a.uuid.clone()),
         };
         for (n, p) in snapshot.projects().filter(|p| p.area.is_none()).enumerate() {
             self.sources.push(project(p, n == 0));
@@ -384,6 +394,7 @@ impl App {
                 label: area.title.clone(),
                 count: 0,
                 gap: true,
+                area: None,
             });
             let inside = |p: &&Item| p.area.as_ref().is_some_and(|a| a.uuid == area.uuid);
             for p in snapshot.projects().filter(inside) {
@@ -763,6 +774,7 @@ impl App {
                     self.focus = Focus::List;
                 }
             }
+            Action::ToggleFold => self.toggle_fold(),
             Action::Refresh => self.wants_reload = true,
             Action::Help => self.popup = Some(Popup::Help),
             Action::Quit => self.quit = true,
@@ -788,13 +800,56 @@ impl App {
     }
 
     fn move_source(&mut self, step: isize) {
-        let last = self.sources.len() - 1;
-        let to = match self.source_index() {
-            Some(n) => n.saturating_add_signed(step).min(last),
+        let shown: Vec<usize> = self.shown_sources().collect();
+        let at = shown.iter().position(|n| Some(*n) == self.source_index());
+        let to = match at {
+            Some(at) => shown[at.saturating_add_signed(step).min(shown.len() - 1)],
             None => 0,
         };
         if Some(to) != self.source_index() {
             self.select_source(self.sources[to].key.clone(), true);
+        }
+    }
+
+    // -- folding ----------------------------------------------------------------
+
+    /// How many projects an area has in the sidebar.
+    pub fn project_count(&self, area: &str) -> usize {
+        let inside = |s: &&Source| s.area.as_deref() == Some(area);
+        self.sources.iter().filter(inside).count()
+    }
+
+    /// Positions in `sources` that aren't folded away. The current one always
+    /// shows, even if you jumped into a folded area.
+    fn shown_sources(&self) -> impl Iterator<Item = usize> {
+        self.sources
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                let hidden = s.area.as_ref().is_some_and(|a| self.folded.contains(a));
+                !hidden || s.key == self.current
+            })
+            .map(|(n, _)| n)
+    }
+
+    /// Fold or unfold the current area, or the one the current project is in.
+    fn toggle_fold(&mut self) {
+        let area = match &self.current {
+            Key::Area(uuid) => Some(uuid.clone()),
+            _ => self
+                .source_index()
+                .and_then(|n| self.sources[n].area.clone()),
+        };
+        let Some(area) = area.filter(|a| self.project_count(a) > 0) else {
+            return self.notify(Level::Warning, "Go to an area with projects to fold it");
+        };
+        self.folds_changed = true;
+        if !self.folded.remove(&area) {
+            self.folded.insert(area.clone());
+            // The project you were on is hidden now, so go to its area.
+            if self.current != Key::Area(area.clone()) {
+                self.select_source(Key::Area(area), true);
+            }
         }
     }
 
@@ -1174,8 +1229,8 @@ impl App {
     /// The sidebar's lines: a position in `sources`, or `None` for a blank line.
     pub fn sidebar_rows(&self) -> Vec<Option<usize>> {
         let mut rows = Vec::with_capacity(self.sources.len() + 8);
-        for (n, source) in self.sources.iter().enumerate() {
-            if source.gap {
+        for n in self.shown_sources() {
+            if self.sources[n].gap {
                 rows.push(None);
             }
             rows.push(Some(n));

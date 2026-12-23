@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod edits;
+pub mod folds;
 pub mod groups;
 pub mod keys;
 pub mod lists;

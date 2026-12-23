@@ -23,6 +23,7 @@ use ratatui::crossterm::{cursor, execute, queue};
 
 use crate::app::{App, Level};
 use crate::edits::HOLD;
+use crate::folds;
 use crate::model::{self, Snapshot};
 use crate::ui;
 use crate::writes::{self, Write as Change};
@@ -183,6 +184,10 @@ pub fn run(path: PathBuf, things: Box<dyn writes::Sender>) -> io::Result<()> {
 
     let mut app = App::new(Arc::default());
     app.loading = true;
+    let folds_file = folds::path();
+    if let Some(file) = &folds_file {
+        app.folded = folds::load(file);
+    }
     let mut dirty = true;
     while !app.quit {
         if dirty {
@@ -213,6 +218,13 @@ pub fn run(path: PathBuf, things: Box<dyn writes::Sender>) -> io::Result<()> {
         dirty |= app.expire_toast();
         for change in app.outbox.drain(..) {
             let _ = changes.send(change);
+        }
+        if std::mem::take(&mut app.folds_changed)
+            && let Some(file) = &folds_file
+            && let Err(e) = folds::save(file, &app.folded)
+        {
+            app.notify(Level::Error, format!("Couldn't remember the folds: {e}"));
+            dirty = true;
         }
         if std::mem::take(&mut app.wants_reload) {
             let _ = reload.send(Request::Reload);
