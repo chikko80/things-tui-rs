@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Db, app, day, packed, press, selected, shown};
+use common::{Db, app, day, packed, press, selected, send, shown};
 use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers};
 use things_rs::app::{App, Builtin, Focus, Key, Level, Popup};
 use things_rs::keys::{self, Keymap};
@@ -603,6 +603,10 @@ fn mistakes_in_your_keys_are_explained() {
         ("\nflod = f", "line 2: there is no command 'flod'"),
         ("fold = ctl+f", "line 1: there is no key 'ctl+f'"),
         ("fold = ctrl+c", "line 1: ctrl+c always quits"),
+        (
+            "fold = shift+f",
+            "line 1: shift+ only works with keys like up or enter; for letters, write J",
+        ),
         ("fold = f\nfold = F", "line 2: 'fold' is already set above"),
         (
             "fold = z\nnew = zz",
@@ -734,4 +738,19 @@ fn a_grouped_today_says_why_it_stops() {
     press(&mut app, "~j");
     assert_eq!(app.outbox.len(), 1);
     assert!(app.toast.as_ref().unwrap().text.contains("grouped"));
+}
+
+#[test]
+fn shift_and_an_arrow_move_an_item_too() {
+    let db = Db::new();
+    let mut app = app(&db);
+    let first = selected(&app).to_string();
+    send(&mut app, KeyCode::Down, KeyModifiers::SHIFT);
+    assert_eq!((selected(&app), app.outbox.len()), (first.as_str(), 1));
+    assert_eq!(shown(&app)[1], first);
+    send(&mut app, KeyCode::Up, KeyModifiers::SHIFT);
+    assert_eq!((shown(&app)[0], app.outbox.len()), (first.as_str(), 2));
+    send(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert_ne!(selected(&app), first, "without shift the cursor moves");
+    assert_eq!(app.outbox.len(), 2);
 }

@@ -47,7 +47,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `yy` | Duplicate |
 | `dd` | Delete: move to the Things Trash |
 | `m` | Move: pick a project or area from a list |
-| `alt+j` / `alt+k` | Move the item down / up in its list |
+| `shift+down` / `shift+up` (or `alt+j` / `alt+k`) | Move the item down / up in its list |
 | `t` | Edit tags |
 | `st` `se` `sa` `ss` | Schedule for Today / This Evening / Anytime / Someday |
 | `sd` | Schedule for a date |
@@ -77,7 +77,7 @@ delete =
 ```
 
 - A line replaces all default keys of that command. With nothing after the `=`, the command has no key.
-- A key can be a character, two characters to press in turn (`za`), one of `space` `enter` `tab` `backspace` `delete` `up` `down` `left` `right` `home` `end` `pageup` `pagedown`, or any single key with `ctrl+` or `alt+` in front.
+- A key can be a character, two characters to press in turn (`za`), one of `space` `enter` `tab` `backspace` `delete` `up` `down` `left` `right` `home` `end` `pageup` `pagedown`, or any single key with `ctrl+` or `alt+` in front. Named keys can have `shift+` too; for letters, write the capital.
 - Your keys win: a default that gets in the way of one is dropped. If you use `g` on its own, the default `gg`, `gt` and so on stop working.
 - `alt` is the Option key. If your terminal types a symbol instead, turn on its setting to use Option as Alt or Meta.
 - `things-rs --keys` lists all commands with their default keys.

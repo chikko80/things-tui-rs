@@ -87,8 +87,8 @@ pub const COMMANDS: &[Command] = &[
     ("delete", "dd", "delete (to Trash)", Delete),
     ("log-completed", "", "log completed", LogCompleted),
     ("move", "m", "move", Move),
-    ("move-down", "alt+j", "move down", Shift(1)),
-    ("move-up", "alt+k", "move up", Shift(-1)),
+    ("move-down", "shift+down alt+j", "move down", Shift(1)),
+    ("move-up", "shift+up alt+k", "move up", Shift(-1)),
     ("tags", "t", "tags", Tags),
     ("schedule-today", "st", "today", Schedule("today")),
     ("schedule-evening", "se", "evening", Schedule("evening")),
@@ -139,6 +139,8 @@ pub struct Press {
     code: KeyCode,
     ctrl: bool,
     alt: bool,
+    /// Only for keys that don't type a character: `J` already is shift+j.
+    shift: bool,
 }
 
 impl From<KeyEvent> for Press {
@@ -147,6 +149,8 @@ impl From<KeyEvent> for Press {
             code: key.code,
             ctrl: key.modifiers.contains(KeyModifiers::CONTROL),
             alt: key.modifiers.contains(KeyModifiers::ALT),
+            shift: key.modifiers.contains(KeyModifiers::SHIFT)
+                && !matches!(key.code, KeyCode::Char(_)),
         }
     }
 }
@@ -168,24 +172,36 @@ const NAMED: &[(&str, &str, KeyCode)] = &[
     ("pagedown", "pgdn", KeyCode::PageDown),
 ];
 
-/// `x`, `space`, `ctrl+x`, `alt+x`, or two characters to press in turn.
+/// `x`, `space`, `ctrl+x`, `alt+x`, `shift+up`, or two characters to press in turn.
 fn parse_keys(text: &str) -> Result<Vec<Press>, String> {
-    let (mut rest, mut ctrl, mut alt) = (text, false, false);
+    let (mut rest, mut ctrl, mut alt, mut shift) = (text, false, false, false);
     loop {
         if let Some(after) = rest.strip_prefix("ctrl+") {
             (rest, ctrl) = (after, true);
         } else if let Some(after) = rest.strip_prefix("alt+") {
             (rest, alt) = (after, true);
+        } else if let Some(after) = rest.strip_prefix("shift+") {
+            (rest, shift) = (after, true);
         } else {
             break;
         }
     }
-    let press = |code| Press { code, ctrl, alt };
-    if let Some((_, _, code)) = NAMED.iter().find(|(name, _, _)| *name == rest) {
+    let press = |code| Press {
+        code,
+        ctrl,
+        alt,
+        shift,
+    };
+    if let Some((_, _, code)) = NAMED.iter().find(|(name, _, _)| *name == rest)
+        && !(shift && *code == KeyCode::Char(' '))
+    {
         return Ok(vec![press(*code)]);
     }
     let chars: Vec<char> = rest.chars().collect();
     match chars[..] {
+        _ if shift => {
+            Err("shift+ only works with keys like up or enter; for letters, write J".into())
+        }
         ['c'] if ctrl => Err("ctrl+c always quits".into()),
         // Terminals don't tell ctrl+D from ctrl+d.
         [c] if ctrl => Ok(vec![press(KeyCode::Char(c.to_ascii_lowercase()))]),
@@ -206,7 +222,8 @@ fn show(keys: &[Press]) -> String {
         };
         let ctrl = if press.ctrl { "^" } else { "" };
         let alt = if press.alt { "⌥" } else { "" };
-        format!("{ctrl}{alt}{name}")
+        let shift = if press.shift { "⇧" } else { "" };
+        format!("{ctrl}{alt}{shift}{name}")
     };
     keys.iter().map(one).collect()
 }
