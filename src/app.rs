@@ -313,7 +313,7 @@ impl App {
             groups: Vec::new(),
             rows: Vec::new(),
             cursor: 0,
-            focus: Focus::Sidebar,
+            focus: Focus::List,
             show_sidebar: true,
             show_detail: true,
             pending: Vec::new(),

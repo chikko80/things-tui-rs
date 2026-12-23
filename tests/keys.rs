@@ -844,3 +844,13 @@ fn a_selection_never_changes_just_one_item() {
     press(&mut app, "hV");
     assert!(app.selection().is_none(), "not in the sidebar");
 }
+
+#[test]
+fn the_cursor_starts_in_the_list() {
+    let db = Db::new();
+    let mut app = app(&db);
+    assert_eq!(app.focus, Focus::List);
+    press(&mut app, "j");
+    assert_eq!(app.current, Key::Builtin(Builtin::Today));
+    assert_eq!(selected(&app), "VENUE");
+}

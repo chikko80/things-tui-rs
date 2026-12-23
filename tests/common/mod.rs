@@ -178,9 +178,7 @@ INSERT INTO TMChecklistItem VALUES ('C2', 'Draft', 0, 'BRIEF', 2), ('C1', 'Outli
 }
 
 pub fn app(db: &Db) -> App {
-    let mut app = App::new(db.load());
-    press(&mut app, "l"); // the sidebar has the keyboard at first
-    app
+    App::new(db.load())
 }
 
 pub fn send(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
