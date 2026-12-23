@@ -192,8 +192,16 @@ fn renaming_edits_the_old_title() {
 #[test]
 fn dates_tags_and_deadlines_ask_first() {
     let db = Db::new();
+    let tomorrow = day(1);
+    let (when, at_ten, deadline) = (
+        format!("when={tomorrow}"),
+        format!("when={tomorrow}%4010%3A00am"),
+        format!("deadline={tomorrow}"),
+    );
     for (keys, uuid, change) in [
-        ("sdtomorrow\n", "BRIEF", "when=tomorrow"),
+        ("sdtomorrow\n", "BRIEF", when.as_str()),
+        ("sdtmw@10:00\n", "BRIEF", &at_ten),
+        ("jDtmw\n", "VENUE", &deadline),
         ("jD2030-01-02\n", "VENUE", "deadline=2030-01-02"),
         ("jjt, #new\n", "MILK", "tags=errand%2Cchores%2Cnew"),
         ("jjt^u\n", "MILK", "tags="),
@@ -206,6 +214,8 @@ fn dates_tags_and_deadlines_ask_first() {
     press(&mut app, "sdtoday\x1b");
     press(&mut app, "sd\n");
     assert!(app.outbox.is_empty() && app.prompt.is_none());
+    press(&mut app, "sdtmw@25:00\n");
+    assert!(app.outbox.is_empty() && app.toast.is_some());
 }
 
 #[test]

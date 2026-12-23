@@ -12,6 +12,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::layout::{Position, Rect};
 
+use crate::dates;
 use crate::edits::{self, Edits};
 use crate::groups::{self, Group};
 use crate::keys::{Action, Keymap, Match, Press};
@@ -1318,9 +1319,9 @@ impl App {
     fn ask(&mut self, ask: Ask, question: impl Into<String>, value: &str) {
         let placeholder = match ask {
             Ask::When(_) => {
-                "today, tomorrow, evening, anytime, someday, 2026-11-15, 2026-11-15@09:00"
+                "today, tmw, fri, +3, evening, someday, 2026-11-15, or with a time: tmw@10:00"
             }
-            Ask::Deadline(_) => "YYYY-MM-DD",
+            Ask::Deadline(_) => "tmw, fri, +3 or 2026-11-15",
             _ => "",
         };
         self.prompt = Some(Prompt {
@@ -1390,11 +1391,15 @@ impl App {
                 let message = format!("Renamed to '{text}'");
                 self.change(&item, Change::Title(text), message);
             }
-            Ask::When(item) => {
-                let message = format!("Scheduled for {text}");
-                self.change(&item, Change::When(text), message);
-            }
+            Ask::When(item) => match dates::when(&text, today()) {
+                Ok((when, label)) => {
+                    let message = format!("Scheduled for {label}");
+                    self.change(&item, Change::When(when), message);
+                }
+                Err(e) => self.notify(Level::Warning, e),
+            },
             Ask::Deadline(item) => {
+                let text = dates::day(&text, today()).map_or(text, |day| day.to_string());
                 let message = format!("Deadline {text}");
                 self.change(&item, Change::Deadline(text), message);
             }

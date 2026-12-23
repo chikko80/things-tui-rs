@@ -51,9 +51,9 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `V` | Select several: stretch with `j` / `k`, then move them up, down or with `m`; `esc` stops |
 | `t` | Edit tags |
 | `st` `se` `sa` `ss` | Schedule for Today / This Evening / Anytime / Someday |
-| `sd` | Schedule for a date |
+| `sd` | Schedule for a day, with a reminder if you add a time: `tmw`, `fri`, `+3`, `2026-11-15`, `tmw@10:00` (24-hour) |
 | `]` `[` (`}` `{`) | Start date +/- 1 day (1 week) |
-| `D` | Deadline |
+| `D` | Deadline: `tmw`, `fri`, `+3`, `2026-11-15` |
 | `.` `,` (`>` `<`) | Deadline +/- 1 day (1 week) |
 | `K` / `I` | Details pop-up / show or hide the details pane |
 | `b` | Show/hide sidebar |

@@ -1,6 +1,7 @@
 //! Terminal UI for Things 3. See the README for an overview.
 
 pub mod app;
+pub mod dates;
 pub mod edits;
 pub mod folds;
 pub mod groups;

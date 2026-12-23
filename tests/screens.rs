@@ -49,7 +49,7 @@ fn sequences_and_prompts_use_the_bottom_line() {
     press(&mut app, "d");
     let lines = screen(&mut app, 110, 24);
     assert_eq!(lines[21], " When should 'Write brief' happen?");
-    assert!(lines[22].starts_with(" › today, tomorrow"));
+    assert!(lines[22].starts_with(" › today, tmw"));
 }
 
 #[test]
