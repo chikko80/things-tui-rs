@@ -1126,8 +1126,16 @@ impl App {
         } else {
             item.kind != neighbour.kind
         };
-        if apart || edits::is_new(&neighbour.uuid) {
-            return;
+        if apart {
+            let reason = if today {
+                "Today is grouped in Things: you can only move this within its project or area"
+            } else {
+                "Projects and to-dos are sorted separately"
+            };
+            return self.notify(Level::Warning, reason);
+        }
+        if edits::is_new(&neighbour.uuid) {
+            return self.notify(Level::Warning, "Things is still saving this, try again");
         }
         let write = Write::Reorder {
             item: (item.kind, item.uuid.clone()),

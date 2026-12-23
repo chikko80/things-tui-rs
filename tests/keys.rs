@@ -656,14 +656,14 @@ fn moved(app: &App) -> Vec<(String, bool, String, ListName)> {
 }
 
 #[test]
-fn ctrl_j_and_k_move_an_item_in_today() {
+fn alt_j_and_k_move_an_item_in_today() {
     let db = Db::new();
     let mut app = app(&db);
     let before: Vec<String> = shown(&app).into_iter().map(Into::into).collect();
     let (first, second) = (before[0].clone(), before[1].clone());
-    press(&mut app, "^k");
+    press(&mut app, "~k");
     assert!(app.outbox.is_empty(), "it's at the top already");
-    press(&mut app, "^j");
+    press(&mut app, "~j");
     let today = ListName::Builtin("today");
     let down = (first.clone(), false, second.clone(), today.clone());
     assert_eq!(moved(&app), std::slice::from_ref(&down));
@@ -672,7 +672,7 @@ fn ctrl_j_and_k_move_an_item_in_today() {
     // An older or newer state of the database doesn't undo it.
     app.set_snapshot(db.load());
     assert_eq!(shown(&app)[..2], [second.as_str(), first.as_str()]);
-    press(&mut app, "^k");
+    press(&mut app, "~k");
     assert_eq!(moved(&app), [down, (first, true, second, today)]);
     assert_eq!(shown(&app), before);
 }
@@ -681,7 +681,7 @@ fn ctrl_j_and_k_move_an_item_in_today() {
 fn today_and_this_evening_dont_mix() {
     let db = Db::new();
     let mut app = app(&db);
-    press(&mut app, "G^k");
+    press(&mut app, "G~k");
     assert_eq!(selected(&app), "MUM");
     assert!(app.outbox.is_empty());
 }
@@ -691,21 +691,21 @@ fn items_move_in_a_project_but_not_in_the_logbook() {
     let db = Db::new();
     // Things only sorts within a heading, and these have different ones.
     let mut app = app(&db);
-    press(&mut app, "gplaunch\n^j");
+    press(&mut app, "gplaunch\n~j");
     assert!(app.outbox.is_empty());
     db.run(
         "UPDATE TMTask SET heading = NULL, project = 'PROJ-LAUNCH' WHERE uuid IN ('BRIEF', 'VENUE')",
         [],
     );
     app.set_snapshot(db.load());
-    press(&mut app, "gg^j");
+    press(&mut app, "gg~j");
     let list = ListName::Project("PROJ-LAUNCH".into());
     assert_eq!(moved(&app), [("BRIEF".into(), false, "VENUE".into(), list)]);
     assert_eq!(shown(&app), ["VENUE", "BRIEF"]);
     app.write_failed("no".into());
     assert_eq!(shown(&app), ["BRIEF", "VENUE"], "a failed move is undone");
     app.outbox.clear();
-    press(&mut app, "gl^j");
+    press(&mut app, "gl~j");
     assert!(app.outbox.is_empty() && app.toast.is_some());
 }
 
@@ -721,4 +721,17 @@ fn a_move_is_written_the_way_things_wants_it() {
         json,
         r#"{"items":[{"type":"to-do","id":"A1"}],"position":{"before":{"type":"project","id":"B2"}},"list":{"type":"area","id":"C3"}}"#
     );
+}
+
+#[test]
+fn a_grouped_today_says_why_it_stops() {
+    let db = Db::new();
+    db.run("UPDATE TMSettings SET groupTodayByParent = 1", []);
+    let mut app = app(&db);
+    press(&mut app, "~j");
+    assert_eq!(app.outbox.len(), 1, "both are in the same project");
+    assert!(app.toast.is_none());
+    press(&mut app, "~j");
+    assert_eq!(app.outbox.len(), 1);
+    assert!(app.toast.as_ref().unwrap().text.contains("grouped"));
 }

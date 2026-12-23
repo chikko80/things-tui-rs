@@ -187,7 +187,7 @@ pub fn send(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
     app.handle(Event::Key(KeyEvent::new(code, modifiers)));
 }
 
-/// Press each character in turn; `\n` is Enter, `\x1b` Escape, `^x` Control-x.
+/// Press each character in turn; `\n` is Enter, `\x1b` Escape, `^x` Control-x, `~x` Alt-x.
 pub fn press(app: &mut App, keys: &str) {
     let mut chars = keys.chars();
     while let Some(c) = chars.next() {
@@ -195,6 +195,7 @@ pub fn press(app: &mut App, keys: &str) {
             '\n' => send(app, KeyCode::Enter, KeyModifiers::NONE),
             '\x1b' => send(app, KeyCode::Esc, KeyModifiers::NONE),
             '\x08' => send(app, KeyCode::Backspace, KeyModifiers::NONE),
+            '~' => send(app, KeyCode::Char(chars.next().unwrap()), KeyModifiers::ALT),
             '^' => {
                 let code = KeyCode::Char(chars.next().unwrap());
                 send(app, code, KeyModifiers::CONTROL);
