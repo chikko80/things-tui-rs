@@ -149,7 +149,7 @@ fn any_size_draws_in_every_state() {
         ["a long note 日本語 ".repeat(40)],
     );
     for keys in [
-        "", "?", "K", "m", "i", "sd", "gu ", "b", "I", "gpwork\n", "gl", "hG", "hG\n",
+        "", "?", "K", "m", "i", "sd", "gu ", "b", "I", "gpwork\n", "gl", "Vj", "Vjm", "hG", "hG\n",
     ] {
         let mut app = app(&db);
         press(&mut app, keys);

@@ -228,13 +228,17 @@ fn draw_list(buffer: &mut Buffer, app: &mut App, area: Rect) {
             }
             ListRow::Item(n) => {
                 let (group, item) = items[*n];
-                if *n == app.cursor {
+                let selected = app.selection().is_some_and(|s| s.contains(n));
+                if *n == app.cursor || selected {
                     let line = Rect {
                         y,
                         height: 1,
                         ..area
                     };
-                    buffer.set_style(line, selection(app.focus == Focus::List, BG));
+                    buffer.set_style(
+                        line,
+                        selection(app.focus == Focus::List && *n == app.cursor, BG),
+                    );
                 }
                 let title = style::truncate(style::row_title(item), title_width);
                 put(buffer, area, title_x, y, title);
@@ -386,7 +390,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         (None, Some(Popup::Move(_))) => vec![("enter".into(), "Move"), ("esc".into(), "Cancel")],
         (None, Some(Popup::LogCompleted)) => vec![("y".into(), "Yes"), ("n".into(), "No")],
         (None, Some(_)) => vec![("esc".into(), "Close")],
-        (None, None) => app.keys.footer(),
+        (None, None) => app.keys.footer(app.selection().is_some()),
     };
     let mut spans = Spans::new();
     for (key, label) in hints {
@@ -500,8 +504,12 @@ fn draw_move(frame: &mut Frame, picker: &MovePicker, screen: Rect) {
     let height = (matches.len().min(20) as u16 + 6).min(screen.height * 4 / 5);
     let inner = panel(frame, screen, 60, height);
     let muted = Style::new().fg(MUTED);
+    let what = match &picker.items[..] {
+        [item] => item.title.clone(),
+        items => format!("{} to-dos", items.len()),
+    };
     let title = style::truncate(
-        vec![Span::styled(picker.item.title.clone(), Style::new().bold())],
+        vec![Span::styled(what, Style::new().bold())],
         (inner.width as usize).saturating_sub(9),
     );
     let mut heading = vec![Span::styled("Move ", muted)];

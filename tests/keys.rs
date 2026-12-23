@@ -649,11 +649,16 @@ fn the_log_completed_button_asks_first() {
 fn moved(app: &App) -> Vec<(String, bool, String, ListName)> {
     let write = |w: &Write| match w {
         Write::Reorder {
-            item,
+            items,
             before,
             neighbour,
             list,
-        } => (item.1.clone(), *before, neighbour.1.clone(), list.clone()),
+        } => (
+            items[0].1.clone(),
+            *before,
+            neighbour.1.clone(),
+            list.clone(),
+        ),
         other => panic!("{other:?}"),
     };
     app.outbox.iter().map(write).collect()
@@ -716,14 +721,14 @@ fn items_move_in_a_project_but_not_in_the_logbook() {
 #[test]
 fn a_move_is_written_the_way_things_wants_it() {
     let json = writes::reorder(
-        &(Kind::Todo, "A1".into()),
+        &[(Kind::Todo, "A1".into()), (Kind::Todo, "A2".into())],
         true,
         &(Kind::Project, "B2".into()),
         &ListName::Area("C3".into()),
     );
     assert_eq!(
         json,
-        r#"{"items":[{"type":"to-do","id":"A1"}],"position":{"before":{"type":"project","id":"B2"}},"list":{"type":"area","id":"C3"}}"#
+        r#"{"items":[{"type":"to-do","id":"A1"},{"type":"to-do","id":"A2"}],"position":{"before":{"type":"project","id":"B2"}},"list":{"type":"area","id":"C3"}}"#
     );
 }
 
@@ -765,4 +770,77 @@ fn nothing_moves_while_you_are_in_the_sidebar() {
     press(&mut app, "l");
     send(&mut app, KeyCode::Down, KeyModifiers::SHIFT);
     assert_eq!(app.outbox.len(), 1);
+}
+
+/// Four to-dos in the Inbox: INBOX, then A, B and C.
+fn full_inbox() -> Db {
+    let db = Db::new();
+    db.run(
+        "INSERT INTO TMTask (uuid, title, start, \"index\") VALUES \
+         ('A', 'a', 0, 10), ('B', 'b', 0, 11), ('C', 'c', 0, 12)",
+        [],
+    );
+    db
+}
+
+#[test]
+fn several_items_move_up_and_down_together() {
+    let db = full_inbox();
+    let mut app = app(&db);
+    press(&mut app, "gi");
+    assert_eq!(shown(&app), ["INBOX", "A", "B", "C"]);
+    press(&mut app, "Vj~j");
+    assert_eq!(shown(&app), ["B", "INBOX", "A", "C"]);
+    assert_eq!(app.selection(), Some(1..=2), "they stay selected");
+    press(&mut app, "~j~j");
+    assert_eq!(shown(&app), ["B", "C", "INBOX", "A"]);
+    assert_eq!(app.outbox.len(), 2, "the last one had nowhere to go");
+    let ids = |w: &Write| match w {
+        Write::Reorder { items, .. } => items.iter().map(|i| i.1.clone()).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(ids(&app.outbox[0]), ["INBOX", "A"]);
+    // Selecting upwards works the same way.
+    press(&mut app, "\x1bVk~k");
+    assert_eq!(shown(&app), ["B", "INBOX", "A", "C"]);
+    app.set_snapshot(db.load());
+    assert_eq!(app.selection(), Some(1..=2), "new data keeps the selection");
+}
+
+#[test]
+fn several_items_go_to_a_project_together() {
+    let db = full_inbox();
+    let mut app = app(&db);
+    press(&mut app, "gijVjmlaunch\n");
+    let urls: Vec<&String> = app
+        .outbox
+        .iter()
+        .map(|w| match w {
+            Write::Url(url) => url,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(urls.len(), 2);
+    assert!(urls[0].contains("id=A&list-id=PROJ-LAUNCH"));
+    assert!(urls[1].contains("id=B&list-id=PROJ-LAUNCH"));
+    assert_eq!(shown(&app), ["INBOX", "C"]);
+    assert!(app.selection().is_none());
+}
+
+#[test]
+fn a_selection_never_changes_just_one_item() {
+    let db = full_inbox();
+    let mut app = app(&db);
+    press(&mut app, "giVj");
+    for keys in ["dd", " ", "X", "t", "st", "D", "i", "yy", "\n"] {
+        press(&mut app, keys);
+        assert!(app.outbox.is_empty() && app.prompt.is_none(), "{keys:?}");
+    }
+    press(&mut app, "\x1b");
+    assert!(app.selection().is_none());
+    press(&mut app, "V");
+    press(&mut app, "gt");
+    assert!(app.selection().is_none(), "another list starts afresh");
+    press(&mut app, "hV");
+    assert!(app.selection().is_none(), "not in the sidebar");
 }

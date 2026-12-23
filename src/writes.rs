@@ -14,9 +14,9 @@ pub enum Write {
     Trash(Kind, String),
     /// Move everything that is done to the Logbook.
     LogCompleted,
-    /// Put an item right before or after another one in a list.
+    /// Put items, in this order, right before or after another one in a list.
     Reorder {
-        item: (Kind, String),
+        items: Vec<(Kind, String)>,
         before: bool,
         neighbour: (Kind, String),
         list: ListName,
@@ -44,11 +44,11 @@ impl Sender for SystemSender {
             Write::Url(url) => Self::open(url),
             Write::Trash(kind, uuid) => Self::trash(*kind, uuid),
             Write::Reorder {
-                item,
+                items,
                 before,
                 neighbour,
                 list,
-            } => server::call("ReorderItems", &reorder(item, *before, neighbour, list)),
+            } => server::call("ReorderItems", &reorder(items, *before, neighbour, list)),
             Write::LogCompleted => Self::script("log completed now", &[]),
         }
     }
@@ -95,7 +95,7 @@ impl SystemSender {
 /// The arguments of `ReorderItems`. IDs only have letters and digits, so they
 /// need no escaping.
 pub fn reorder(
-    item: &(Kind, String),
+    items: &[(Kind, String)],
     before: bool,
     neighbour: &(Kind, String),
     list: &ListName,
@@ -117,7 +117,7 @@ pub fn reorder(
     };
     format!(
         r#"{{"items":[{}],"position":{{"{side}":{}}},"list":{list}}}"#,
-        one(item),
+        items.iter().map(one).collect::<Vec<_>>().join(","),
         one(neighbour)
     )
 }

@@ -2,6 +2,7 @@
 //! from the in-memory snapshot, and changes are left in `outbox`.
 
 use std::collections::{BTreeSet, HashMap};
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -203,7 +204,7 @@ pub struct Destination {
 }
 
 pub struct MovePicker {
-    pub item: Item,
+    pub items: Vec<Item>,
     pub filter: Field,
     pub selected: usize,
     destinations: Vec<Destination>,
@@ -228,7 +229,7 @@ pub enum Popup {
     /// Asks before moving everything done to the Logbook.
     LogCompleted,
     Details {
-        item: Item,
+        item: Box<Item>,
         scroll: u16,
     },
     Move(MovePicker),
@@ -274,6 +275,8 @@ pub struct App {
     pub show_sidebar: bool,
     pub show_detail: bool,
     pub pending: Vec<Press>,
+    /// Where selecting several items started; it goes from there to the cursor.
+    anchor: Option<String>,
     pub keys: Keymap,
     pub prompt: Option<Prompt>,
     pub popup: Option<Popup>,
@@ -314,6 +317,7 @@ impl App {
             show_sidebar: true,
             show_detail: true,
             pending: Vec::new(),
+            anchor: None,
             keys: Keymap::default(),
             prompt: None,
             popup: None,
@@ -535,6 +539,34 @@ impl App {
         self.items().nth(self.cursor)
     }
 
+    /// The positions that are selected, if you are selecting several.
+    pub fn selection(&self) -> Option<RangeInclusive<usize>> {
+        let anchor = self.anchor.as_ref()?;
+        let from = self.items().position(|i| i.uuid == *anchor)?;
+        Some(from.min(self.cursor)..=from.max(self.cursor))
+    }
+
+    /// What a change to several items is about: the selection, or else the
+    /// item under the cursor.
+    fn chosen(&self) -> Vec<Item> {
+        let range = self.selection().unwrap_or(self.cursor..=self.cursor);
+        self.items()
+            .skip(*range.start())
+            .take(range.count())
+            .cloned()
+            .collect()
+    }
+
+    fn toggle_selection(&mut self) {
+        if self.focus == Focus::Sidebar {
+            return self.notify(Level::Warning, "Go to the list first to select to-dos");
+        }
+        self.anchor = match self.selection() {
+            Some(_) => None,
+            None => self.selected().map(|i| i.uuid.clone()),
+        };
+    }
+
     pub fn open_count(&self) -> usize {
         self.items().filter(|i| i.status == Status::Open).count()
     }
@@ -556,6 +588,7 @@ impl App {
                 self.history.push(self.current.clone());
             }
             self.lingering.clear();
+            self.anchor = None;
         }
         self.label = match &key {
             Key::Search(query) => format!("Search: {query}"),
@@ -618,6 +651,8 @@ impl App {
             self.prompt_key(key);
         } else if self.popup.is_some() {
             self.popup_key(key);
+        } else if key.code == KeyCode::Esc && self.pending.is_empty() {
+            self.anchor = None;
         } else {
             self.pending.push(key.into());
             match self.keys.find(&self.pending) {
@@ -754,7 +789,12 @@ impl App {
     }
 
     fn act(&mut self, action: Action) {
+        if self.selection().is_some() && action.changes_one() {
+            let text = "With several selected you can only move them (esc ends it)";
+            return self.notify(Level::Warning, text);
+        }
         match action {
+            Action::Select => self.toggle_selection(),
             Action::Cursor(step) => self.move_cursor(step),
             Action::HalfPage(direction) => self.half_page(direction),
             Action::Top => self.edge(true),
@@ -809,7 +849,10 @@ impl App {
             }
             Action::Details => {
                 if let Some(item) = self.selected().cloned() {
-                    self.popup = Some(Popup::Details { item, scroll: 0 });
+                    self.popup = Some(Popup::Details {
+                        item: Box::new(item),
+                        scroll: 0,
+                    });
                 }
             }
             Action::ToggleDetails => {
@@ -1095,41 +1138,49 @@ impl App {
         let Some(list) = self.current.sortable() else {
             return self.notify(Level::Warning, "This list has its own order");
         };
-        let Some(item) = self.editable() else { return };
-        let Some(group) = self
-            .groups
-            .iter()
-            .find(|g| g.items.iter().any(|i| i.uuid == item.uuid))
-        else {
+        let block = self.chosen();
+        let Some(first) = block.first() else { return };
+        if block.iter().any(|i| edits::is_new(&i.uuid)) {
+            return self.notify(Level::Warning, "Things is still saving this, try again");
+        }
+        let inside = |i: &Item| block.iter().any(|b| b.uuid == i.uuid);
+        let Some(group) = self.groups.iter().find(|g| g.items.iter().any(inside)) else {
             return;
         };
         let mut order: Vec<&Item> = group
             .items
             .iter()
             // Today keeps its done items until they are logged, other lists don't.
-            .filter(|i| today || i.status == Status::Open || i.uuid == item.uuid)
+            .filter(|i| today || i.status == Status::Open || inside(i))
             .collect();
-        let Some(from) = order.iter().position(|i| i.uuid == item.uuid) else {
+        if order.iter().filter(|i| inside(i)).count() < block.len() {
+            return self.notify(Level::Warning, "Select only to-dos under one heading");
+        }
+        let Some(start) = order.iter().position(|i| inside(i)) else {
             return;
         };
-        let Some(to) = from
-            .checked_add_signed(step as isize)
-            .filter(|to| *to < order.len())
-        else {
-            return;
-        };
-        let neighbour = order[to];
-        // Things sorts these separately.
-        let apart = if today {
-            let place = |i: &Item| {
-                let area = i.area.as_ref().map(|a| a.uuid.clone());
-                (i.project_uuid().map(String::from), area)
-            };
-            self.snapshot.settings.group_today && place(&item) != place(neighbour)
+        let end = start + block.len();
+        let next = if step < 0 {
+            start.checked_sub(1)
         } else {
-            item.kind != neighbour.kind
+            Some(end)
         };
-        if apart {
+        let Some(neighbour) = next.and_then(|n| order.get(n).copied()) else {
+            return;
+        };
+        // Things sorts these separately.
+        let apart = |i: &Item| {
+            if today {
+                let place = |i: &Item| {
+                    let area = i.area.as_ref().map(|a| a.uuid.clone());
+                    (i.project_uuid().map(String::from), area)
+                };
+                self.snapshot.settings.group_today && place(i) != place(first)
+            } else {
+                i.kind != first.kind
+            }
+        };
+        if block.iter().any(apart) || apart(neighbour) {
             let reason = if today {
                 "Today is grouped in Things: you can only move this within its project or area"
             } else {
@@ -1141,12 +1192,16 @@ impl App {
             return self.notify(Level::Warning, "Things is still saving this, try again");
         }
         let write = Write::Reorder {
-            item: (item.kind, item.uuid.clone()),
+            items: block.iter().map(|i| (i.kind, i.uuid.clone())).collect(),
             before: step < 0,
             neighbour: (neighbour.kind, neighbour.uuid.clone()),
             list,
         };
-        order.swap(from, to);
+        if step < 0 {
+            order[start - 1..end].rotate_left(1);
+        } else {
+            order[start..=end].rotate_right(1);
+        }
         let uuids = order.into_iter().map(|i| i.uuid.clone()).collect();
         self.outbox.push(write);
         self.edits.reorder(today, uuids, Instant::now());
@@ -1198,8 +1253,14 @@ impl App {
     }
 
     fn open_move(&mut self) {
-        let Some(item) = self.editable() else { return };
-        if item.kind != Kind::Todo {
+        if self.editable().is_none() {
+            return;
+        }
+        let items = self.chosen();
+        if items.iter().any(|i| edits::is_new(&i.uuid)) {
+            return self.notify(Level::Warning, "Things is still saving this, try again");
+        }
+        if items.iter().any(|i| i.kind != Kind::Todo) {
             return self.notify(Level::Warning, "Only to-dos can be moved this way");
         }
         let mut destinations: Vec<Destination> = self
@@ -1221,7 +1282,7 @@ impl App {
             }
         }));
         self.popup = Some(Popup::Move(MovePicker {
-            item,
+            items,
             filter: Field::default(),
             selected: 0,
             destinations,
@@ -1239,9 +1300,16 @@ impl App {
         let Some((Key::Project(uuid) | Key::Area(uuid), name)) = chosen else {
             return;
         };
-        let item = picker.item.clone();
+        let items = picker.items.clone();
         self.popup = None;
-        self.change(&item, Change::MoveTo(uuid), format!("Moved to {name}"));
+        self.anchor = None;
+        let message = match items.len() {
+            1 => format!("Moved to {name}"),
+            count => format!("Moved {count} to-dos to {name}"),
+        };
+        for item in &items {
+            self.change(item, Change::MoveTo(uuid.clone()), message.clone());
+        }
         self.apply_waiting();
     }
 

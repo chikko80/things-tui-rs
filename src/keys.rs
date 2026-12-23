@@ -32,6 +32,8 @@ pub enum Action {
     Delete,
     LogCompleted,
     Move,
+    /// Start or stop selecting several items.
+    Select,
     /// Up (-1) or down (1) in its list.
     Shift(i32),
     Tags,
@@ -47,6 +49,27 @@ pub enum Action {
     Refresh,
     Help,
     Quit,
+}
+
+impl Action {
+    /// Changes the item under the cursor, but not a whole selection.
+    pub fn changes_one(self) -> bool {
+        matches!(
+            self,
+            Enter
+                | Rename
+                | Complete
+                | Cancel
+                | Duplicate
+                | Delete
+                | Tags
+                | Schedule(_)
+                | PickDate
+                | ShiftStart(_)
+                | Deadline
+                | ShiftDeadline(_)
+        )
+    }
 }
 
 use Action::*;
@@ -87,6 +110,7 @@ pub const COMMANDS: &[Command] = &[
     ("delete", "dd", "delete (to Trash)", Delete),
     ("log-completed", "", "log completed", LogCompleted),
     ("move", "m", "move", Move),
+    ("select", "V", "select several", Select),
     ("move-down", "shift+down alt+j", "move down", Shift(1)),
     ("move-up", "shift+up alt+k", "move up", Shift(-1)),
     ("tags", "t", "tags", Tags),
@@ -350,7 +374,7 @@ impl Keymap {
     }
 
     /// The keys at the bottom of the screen, with their labels.
-    pub fn footer(&self) -> Vec<(String, &'static str)> {
+    pub fn footer(&self, selecting: bool) -> Vec<(String, &'static str)> {
         let key = |name: &str| match name.strip_suffix('*') {
             // The key that starts the sequences of a group of commands.
             Some(group) => self
@@ -360,7 +384,8 @@ impl Keymap {
                 .map(|(keys, _)| show(&keys[..1])),
             None => self.keys_of(name).next().map(show),
         };
-        FOOTER
+        let entries = if selecting { SELECTING } else { FOOTER };
+        entries
             .iter()
             .filter_map(|(name, label)| Some((key(name)?, *label)))
             .collect()
@@ -390,6 +415,14 @@ pub fn defaults() -> String {
         .map(|(name, keys, _, _)| format!("{name} = {keys}\n"))
         .collect()
 }
+
+/// The same while several items are selected.
+const SELECTING: &[(&str, &str)] = &[
+    ("move-down", "Down"),
+    ("move-up", "Up"),
+    ("move", "Move to…"),
+    ("select", "Stop"),
+];
 
 /// Shown at the bottom while the lists have the keyboard.
 const FOOTER: &[(&str, &str)] = &[
@@ -470,6 +503,7 @@ pub const HELP: [&[Section]; 2] = [
                 (&["duplicate"], "Duplicate", "⌘D"),
                 (&["delete"], "Delete (to Trash)", "⌫"),
                 (&["move"], "Move to…", "⇧⌘M"),
+                (&["select"], "Select several to move", ""),
                 (&["move-down", "move-up"], "Move down / up", "⌘↓ ⌘↑"),
                 (&["tags"], "Edit tags", "⇧⌘T"),
             ],
