@@ -771,15 +771,39 @@ fn shift_and_an_arrow_move_an_item_too() {
 }
 
 #[test]
-fn nothing_moves_while_you_are_in_the_sidebar() {
+fn projects_move_within_their_area_in_the_sidebar() {
     let db = Db::new();
+    db.run(
+        "INSERT INTO TMTask (uuid, type, title, area, \"index\") VALUES \
+         ('PROJ-A', 1, 'Aaa', 'AREA-WORK', 50), ('PROJ-B', 1, 'Bbb', 'AREA-WORK', 51)",
+        [],
+    );
     let mut app = app(&db);
-    press(&mut app, "h");
-    send(&mut app, KeyCode::Down, KeyModifiers::SHIFT);
-    assert!(app.outbox.is_empty() && app.toast.is_some());
-    press(&mut app, "l");
-    send(&mut app, KeyCode::Down, KeyModifiers::SHIFT);
-    assert_eq!(app.outbox.len(), 1);
+    let projects = |app: &App| -> Vec<String> {
+        let inside = |s: &&things_rs::app::Source| s.area.as_deref() == Some("AREA-WORK");
+        app.sources
+            .iter()
+            .filter(inside)
+            .map(|s| s.label.clone())
+            .collect()
+    };
+    press(&mut app, "h~j");
+    assert!(app.outbox.is_empty(), "Today isn't a project");
+    assert_eq!(selected(&app), "BRIEF", "and its to-dos stay put");
+    press(&mut app, "gpaaa\nh");
+    assert_eq!(projects(&app), ["Launch", "Aaa", "Bbb"]);
+    press(&mut app, "~j");
+    assert_eq!(projects(&app), ["Launch", "Bbb", "Aaa"]);
+    press(&mut app, "~j");
+    assert_eq!(app.outbox.len(), 1, "it can't leave its area");
+    let area = ListName::Area("AREA-WORK".into());
+    assert_eq!(
+        moved(&app),
+        [("PROJ-A".into(), false, "PROJ-B".into(), area)]
+    );
+    press(&mut app, "~k~k");
+    assert_eq!(projects(&app), ["Aaa", "Launch", "Bbb"]);
+    assert_eq!(app.current, Key::Project("PROJ-A".into()));
 }
 
 /// Four to-dos in the Inbox: INBOX, then A, B and C.

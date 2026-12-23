@@ -47,7 +47,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `yy` | Duplicate |
 | `dd` | Delete: move to the Things Trash |
 | `m` | Move: pick a project or area from a list |
-| `shift+down` / `shift+up` (or `alt+j` / `alt+k`) | Move the item down / up in its list |
+| `shift+down` / `shift+up` (or `alt+j` / `alt+k`) | Move the item down / up in its list; in the sidebar, a project within its area |
 | `V` | Select several: stretch with `j` / `k`, then move them up, down or with `m`; `esc` stops |
 | `t` | Edit tags |
 | `st` `se` `sa` `ss` | Schedule for Today / This Evening / Anytime / Someday |

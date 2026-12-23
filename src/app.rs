@@ -1133,7 +1133,7 @@ impl App {
     /// Move the selected item past its neighbour.
     fn shift(&mut self, step: i32) {
         if self.focus == Focus::Sidebar {
-            return self.notify(Level::Warning, "Go to the list first to move a to-do");
+            return self.shift_project(step);
         }
         let today = self.current == Key::Builtin(Builtin::Today);
         let Some(list) = self.current.sortable() else {
@@ -1206,6 +1206,45 @@ impl App {
         let uuids = order.into_iter().map(|i| i.uuid.clone()).collect();
         self.outbox.push(write);
         self.edits.reorder(today, uuids, Instant::now());
+        self.rebuild();
+    }
+
+    /// Move the current project past its neighbour in the sidebar: within its
+    /// area, or among the projects without one.
+    fn shift_project(&mut self, step: i32) {
+        let Key::Project(uuid) = self.current.clone() else {
+            return self.notify(Level::Warning, "Only projects can be moved in the sidebar");
+        };
+        let Some(at) = self.source_index() else {
+            return;
+        };
+        let area = self.sources[at].area.clone();
+        let mut order: Vec<String> = self
+            .sources
+            .iter()
+            .filter(|s| s.area == area)
+            .filter_map(|s| match &s.key {
+                Key::Project(uuid) => Some(uuid.clone()),
+                _ => None,
+            })
+            .collect();
+        let Some(from) = order.iter().position(|u| *u == uuid) else {
+            return;
+        };
+        let Some(to) = from
+            .checked_add_signed(step as isize)
+            .filter(|to| *to < order.len())
+        else {
+            return;
+        };
+        self.outbox.push(Write::Reorder {
+            items: vec![(Kind::Project, uuid)],
+            before: step < 0,
+            neighbour: (Kind::Project, order[to].clone()),
+            list: area.map_or(ListName::Builtin("sidebar"), ListName::Area),
+        });
+        order.swap(from, to);
+        self.edits.reorder(false, order, Instant::now());
         self.rebuild();
     }
 
