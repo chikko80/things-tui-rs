@@ -754,3 +754,15 @@ fn shift_and_an_arrow_move_an_item_too() {
     assert_ne!(selected(&app), first, "without shift the cursor moves");
     assert_eq!(app.outbox.len(), 2);
 }
+
+#[test]
+fn nothing_moves_while_you_are_in_the_sidebar() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "h");
+    send(&mut app, KeyCode::Down, KeyModifiers::SHIFT);
+    assert!(app.outbox.is_empty() && app.toast.is_some());
+    press(&mut app, "l");
+    send(&mut app, KeyCode::Down, KeyModifiers::SHIFT);
+    assert_eq!(app.outbox.len(), 1);
+}

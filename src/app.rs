@@ -1088,6 +1088,9 @@ impl App {
 
     /// Move the selected item past its neighbour.
     fn shift(&mut self, step: i32) {
+        if self.focus == Focus::Sidebar {
+            return self.notify(Level::Warning, "Go to the list first to move a to-do");
+        }
         let today = self.current == Key::Builtin(Builtin::Today);
         let Some(list) = self.current.sortable() else {
             return self.notify(Level::Warning, "This list has its own order");
