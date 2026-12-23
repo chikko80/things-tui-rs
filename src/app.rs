@@ -87,6 +87,7 @@ enum Ask {
     Tags(Item),
     Search,
     Jump,
+    LogCompleted,
 }
 
 /// A line of text being typed.
@@ -741,6 +742,10 @@ impl App {
                     self.change(&item, Change::Trash, message);
                 }
             }
+            Action::LogCompleted => {
+                let question = "Move everything that is done to the Logbook? Type y";
+                self.ask(Ask::LogCompleted, question, "");
+            }
             Action::Duplicate => {
                 if let Some(item) = self.editable() {
                     let message = format!("Duplicated '{}'", item.title);
@@ -1127,6 +1132,7 @@ impl App {
                 "today, tomorrow, evening, anytime, someday, 2026-11-15, 2026-11-15@09:00"
             }
             Ask::Deadline(_) => "YYYY-MM-DD",
+            Ask::LogCompleted => "y",
             _ => "",
         };
         self.prompt = Some(Prompt {
@@ -1222,6 +1228,15 @@ impl App {
                 self.focus = Focus::List;
             }
             Ask::Jump => self.jump(&text),
+            Ask::LogCompleted if text.eq_ignore_ascii_case("y") => {
+                self.outbox.push(Write::LogCompleted);
+                // Don't keep showing what was just marked as done.
+                self.lingering.clear();
+                self.edits.clear();
+                self.rebuild();
+                self.notify(Level::Info, "Moved everything done to the Logbook");
+            }
+            Ask::LogCompleted => {}
         }
     }
 

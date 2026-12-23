@@ -2,7 +2,7 @@
 
 A fast, vim-like terminal UI for [Things 3](https://culturedcode.com/things) on the Mac, written in Rust with [Ratatui](https://ratatui.rs).
 
-It reads the Things database on your Mac, read-only, and changes things through the [Things URL scheme](https://culturedcode.com/things/help/url-scheme/) (and AppleScript, for deleting). It needs no Things Cloud login.
+It reads the Things database on your Mac, read-only, and changes things through the [Things URL scheme](https://culturedcode.com/things/help/url-scheme/) (and AppleScript, for deleting and logging completed items). It needs no Things Cloud login.
 
 This is an unofficial project, not affiliated with Cultured Code.
 
@@ -44,6 +44,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `space` / `X` | Done (again to reopen) / cancel |
 | `yy` | Duplicate |
 | `dd` | Delete: move to the Things Trash |
+| `C` | Log completed: move everything done to the Logbook (asks first) |
 | `m` | Move: pick a project or area from a list |
 | `t` | Edit tags |
 | `st` `se` `sa` `ss` | Schedule for Today / This Evening / Anytime / Someday |

@@ -617,3 +617,21 @@ fn mistakes_in_your_keys_are_explained() {
 fn the_default_keys_dont_clash_and_can_be_used_as_settings() {
     assert!(Keymap::parse(&keys::defaults()).is_ok());
 }
+
+#[test]
+fn log_completed_asks_first() {
+    let db = Db::new();
+    for (answer, sent) in [
+        ("\n", false),
+        ("\x1b", false),
+        ("n\n", false),
+        ("y\n", true),
+    ] {
+        let mut app = app(&db);
+        press(&mut app, "C");
+        assert!(app.prompt.is_some() && app.outbox.is_empty());
+        press(&mut app, answer);
+        assert!(app.prompt.is_none());
+        assert_eq!(app.outbox == [Write::LogCompleted], sent, "{answer:?}");
+    }
+}

@@ -1,5 +1,5 @@
 //! Changes, sent through the Things URL scheme, which doesn't report back, so
-//! "sent" is all we ever know. It can't delete, so that goes through AppleScript.
+//! "sent" is all we ever know. What it can't do goes through AppleScript.
 
 use std::process::Command;
 
@@ -11,6 +11,8 @@ pub enum Write {
     Url(String),
     /// Move a to-do or project to the Trash.
     Trash(Kind, String),
+    /// Move everything that is done to the Logbook.
+    LogCompleted,
 }
 
 /// Passes changes to Things. Tests replace it, so they can't reach the real app.
@@ -25,6 +27,7 @@ impl Sender for SystemSender {
         match write {
             Write::Url(url) => Self::open(url),
             Write::Trash(kind, uuid) => Self::trash(*kind, uuid),
+            Write::LogCompleted => Self::script("log completed now", &[]),
         }
     }
 }
@@ -37,15 +40,20 @@ impl SystemSender {
             "to do"
         };
         // The ID is an argument, never part of the script.
-        let delete = format!("tell application \"Things3\" to delete {class} id (item 1 of argv)");
+        Self::script(&format!("delete {class} id (item 1 of argv)"), &[uuid])
+    }
+
+    fn script(command: &str, args: &[&str]) -> Result<(), String> {
+        let tell = format!("tell application \"Things3\" to {command}");
         let result = Command::new("/usr/bin/osascript")
-            .args(["-e", "on run argv", "-e", &delete, "-e", "end run", uuid])
+            .args(["-e", "on run argv", "-e", &tell, "-e", "end run"])
+            .args(args)
             .output();
         match result {
             Ok(output) if output.status.success() => Ok(()),
             Ok(output) => {
                 let error = String::from_utf8_lossy(&output.stderr);
-                Err(format!("Things couldn't delete it: {}", error.trim()))
+                Err(format!("Things couldn't do it: {}", error.trim()))
             }
             Err(e) => Err(format!("Couldn't run osascript: {e}")),
         }
