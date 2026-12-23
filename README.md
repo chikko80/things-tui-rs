@@ -2,7 +2,7 @@
 
 A fast, vim-like terminal UI for [Things 3](https://culturedcode.com/things) on the Mac, written in Rust with [Ratatui](https://ratatui.rs).
 
-It reads the Things database on your Mac, read-only, and changes things through the [Things URL scheme](https://culturedcode.com/things/help/url-scheme/) (and AppleScript, for deleting and logging completed items). It needs no Things Cloud login.
+It reads the Things database on your Mac, read-only, and changes things through the [Things URL scheme](https://culturedcode.com/things/help/url-scheme/) (and AppleScript, for deleting and logging completed items, and its local MCP server, for changing the order). It needs no Things Cloud login.
 
 This is an unofficial project, not affiliated with Cultured Code.
 
@@ -18,6 +18,8 @@ things-rs
 ```
 
 To change to-dos, open Things → Settings → General, turn on **Enable Things URLs**, click **Manage**, and generate a token if the box is empty.
+
+To move items up and down, you need Things 3.26 or newer, with **local MCP** turned on in Things → Settings → Advanced. That lets any AI app on your Mac use Things too, so leave it off if you don't need this.
 
 - `THINGSDB`: path to the database, if it isn't in the usual place
 - `THINGS_TUI_ICONS=nerd`: use [Nerd Font](https://www.nerdfonts.com) icons
@@ -45,6 +47,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `yy` | Duplicate |
 | `dd` | Delete: move to the Things Trash |
 | `m` | Move: pick a project or area from a list |
+| `ctrl+j` / `ctrl+k` | Move the item down / up in its list |
 | `t` | Edit tags |
 | `st` `se` `sa` `ss` | Schedule for Today / This Evening / Anytime / Someday |
 | `sd` | Schedule for a date |
@@ -98,7 +101,7 @@ Times are medians, from the key press to the last output of the app, so without 
 
 - `model.rs` loads the whole database into memory; `lists.rs` and `groups.rs` derive every list from that.
 - `runtime.rs` has one thread each for the keyboard, the database (it reloads when Things saves) and sending changes. The main thread only draws, and sleeps when nothing happens.
-- `app.rs` holds the state and what keys do, `keys.rs` the key map, `ui.rs` and `style.rs` the looks, `writes.rs` what is sent to Things, `edits.rs` changes that Things hasn't saved yet.
+- `app.rs` holds the state and what keys do, `keys.rs` the key map, `ui.rs` and `style.rs` the looks, `writes.rs` what is sent to Things, `server.rs` talks to its local MCP server, `edits.rs` changes that Things hasn't saved yet.
 
 Things doesn't confirm changes, so the app shows a change right away and holds on to it for five seconds while it watches the database. After that, the database has the last word.
 

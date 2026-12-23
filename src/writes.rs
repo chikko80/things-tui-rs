@@ -4,6 +4,7 @@
 use std::process::Command;
 
 use crate::model::{Item, Kind, Snapshot};
+use crate::server;
 
 /// Something to tell Things.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,6 +14,21 @@ pub enum Write {
     Trash(Kind, String),
     /// Move everything that is done to the Logbook.
     LogCompleted,
+    /// Put an item right before or after another one in a list.
+    Reorder {
+        item: (Kind, String),
+        before: bool,
+        neighbour: (Kind, String),
+        list: ListName,
+    },
+}
+
+/// A list as the server calls it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListName {
+    Builtin(&'static str),
+    Project(String),
+    Area(String),
 }
 
 /// Passes changes to Things. Tests replace it, so they can't reach the real app.
@@ -27,6 +43,12 @@ impl Sender for SystemSender {
         match write {
             Write::Url(url) => Self::open(url),
             Write::Trash(kind, uuid) => Self::trash(*kind, uuid),
+            Write::Reorder {
+                item,
+                before,
+                neighbour,
+                list,
+            } => server::call("ReorderItems", &reorder(item, *before, neighbour, list)),
             Write::LogCompleted => Self::script("log completed now", &[]),
         }
     }
@@ -68,6 +90,36 @@ impl SystemSender {
             Err(e) => Err(format!("Couldn't open Things: {e}")),
         }
     }
+}
+
+/// The arguments of `ReorderItems`. IDs only have letters and digits, so they
+/// need no escaping.
+pub fn reorder(
+    item: &(Kind, String),
+    before: bool,
+    neighbour: &(Kind, String),
+    list: &ListName,
+) -> String {
+    let typed = |kind: &str, id: &str| format!(r#"{{"type":"{kind}","id":"{id}"}}"#);
+    let one = |(kind, id): &(Kind, String)| {
+        let kind = match kind {
+            Kind::Todo => "to-do",
+            Kind::Project => "project",
+            Kind::Heading => "heading",
+        };
+        typed(kind, id)
+    };
+    let side = if before { "before" } else { "after" };
+    let list = match list {
+        ListName::Builtin(name) => format!(r#""{name}""#),
+        ListName::Project(id) => typed("project", id),
+        ListName::Area(id) => typed("area", id),
+    };
+    format!(
+        r#"{{"items":[{}],"position":{{"{side}":{}}},"list":{list}}}"#,
+        one(item),
+        one(neighbour)
+    )
 }
 
 type Params<'a> = Vec<(&'a str, String)>;

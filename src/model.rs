@@ -324,6 +324,32 @@ impl Snapshot {
         self.items.insert(0, item);
     }
 
+    /// Put these items in this order, in the places they have now.
+    pub fn order(&mut self, uuids: &[String]) {
+        let from: Vec<usize> = uuids
+            .iter()
+            .filter_map(|uuid| self.by_uuid.get(uuid).copied())
+            .collect();
+        let mut to = from.clone();
+        to.sort_unstable();
+        let moved: Vec<Item> = from.iter().map(|&n| self.items[n].clone()).collect();
+        for (n, item) in to.into_iter().zip(moved) {
+            self.by_uuid.insert(item.uuid.clone(), n);
+            self.items[n] = item;
+        }
+    }
+
+    /// The same for Today, where the day an item got there counts first.
+    pub fn order_today(&mut self, uuids: &[String]) {
+        let day = pack_date(today());
+        for (n, uuid) in (0..).zip(uuids) {
+            if let Some(item) = self.get_mut(uuid) {
+                item.today_reference = day;
+                item.today_index = n;
+            }
+        }
+    }
+
     /// A link to the area or project with this ID.
     pub fn link(&self, uuid: &str) -> Option<Link> {
         let area = self.areas.iter().find(|a| a.uuid == uuid);

@@ -21,10 +21,18 @@ pub fn is_new(uuid: &str) -> bool {
     uuid.starts_with(NEW)
 }
 
+/// The order of a group of items after one of them was moved.
+struct Order {
+    /// In Today, which has an order of its own.
+    today: bool,
+    uuids: Vec<String>,
+}
+
 #[derive(Default)]
 pub struct Edits {
     changes: Vec<(String, Change, Instant)>,
     added: Vec<(Item, Instant)>,
+    orders: Vec<(Order, Instant)>,
     count: usize,
 }
 
@@ -44,7 +52,12 @@ impl Edits {
         self.added.push((item, now + HOLD));
     }
 
+    pub fn reorder(&mut self, today: bool, uuids: Vec<String>, now: Instant) {
+        self.orders.push((Order { today, uuids }, now + HOLD));
+    }
+
     pub fn clear(&mut self) {
+        self.orders.clear();
         self.changes.clear();
         self.added.clear();
     }
@@ -57,6 +70,7 @@ impl Edits {
         now: Instant,
     ) -> (Arc<Snapshot>, HashMap<String, String>) {
         self.changes.retain(|(_, _, until)| *until > now);
+        self.orders.retain(|(_, until)| *until > now);
         let mut arrived = HashMap::new();
         let mut claimed = HashSet::new();
         self.added.retain(|(new, until)| {
@@ -69,7 +83,7 @@ impl Edits {
             }
             real.is_none() && *until > now
         });
-        if self.changes.is_empty() && self.added.is_empty() {
+        if self.changes.is_empty() && self.added.is_empty() && self.orders.is_empty() {
             return (Arc::clone(base), arrived);
         }
         let mut shown = Snapshot::clone(base);
@@ -79,6 +93,13 @@ impl Edits {
             }
             if *change == Change::Trash {
                 shown.trash_children(uuid);
+            }
+        }
+        for (order, _) in &self.orders {
+            if order.today {
+                shown.order_today(&order.uuids);
+            } else {
+                shown.order(&order.uuids);
             }
         }
         for (item, _) in &self.added {

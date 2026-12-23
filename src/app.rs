@@ -16,7 +16,7 @@ use crate::groups::{self, Group};
 use crate::keys::{Action, Keymap, Match, Press};
 use crate::model::{Item, Kind, Snapshot, Start, Status, today};
 use crate::style;
-use crate::writes::{self, Change, Target, Write};
+use crate::writes::{self, Change, ListName, Target, Write};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Builtin {
@@ -41,6 +41,19 @@ pub enum Key {
 }
 
 impl Key {
+    /// Its name for the server, or `None` if you can't choose its order.
+    fn sortable(&self) -> Option<ListName> {
+        Some(match self {
+            Key::Builtin(Builtin::Inbox) => ListName::Builtin("inbox"),
+            Key::Builtin(Builtin::Today) => ListName::Builtin("today"),
+            Key::Builtin(Builtin::Anytime) => ListName::Builtin("anytime"),
+            Key::Builtin(Builtin::Someday) => ListName::Builtin("someday"),
+            Key::Project(uuid) => ListName::Project(uuid.clone()),
+            Key::Area(uuid) => ListName::Area(uuid.clone()),
+            _ => return None,
+        })
+    }
+
     /// Where `o` puts a new to-do, or `None` if this list takes none.
     fn target(&self) -> Option<Target> {
         Some(match self {
@@ -782,6 +795,7 @@ impl App {
                 }
             }
             Action::Move => self.open_move(),
+            Action::Shift(step) => self.shift(step),
             Action::Tags => self.edit_tags(),
             Action::Schedule(when) => self.schedule(when),
             Action::PickDate => self.pick_date(),
@@ -1070,6 +1084,62 @@ impl App {
         let verb = if reopen { "Reopened" } else { "Completed" };
         let message = format!("{verb} '{}'", item.title);
         self.change(&item, Change::Completed(!reopen), message);
+    }
+
+    /// Move the selected item past its neighbour.
+    fn shift(&mut self, step: i32) {
+        let today = self.current == Key::Builtin(Builtin::Today);
+        let Some(list) = self.current.sortable() else {
+            return self.notify(Level::Warning, "This list has its own order");
+        };
+        let Some(item) = self.editable() else { return };
+        let Some(group) = self
+            .groups
+            .iter()
+            .find(|g| g.items.iter().any(|i| i.uuid == item.uuid))
+        else {
+            return;
+        };
+        let mut order: Vec<&Item> = group
+            .items
+            .iter()
+            // Today keeps its done items until they are logged, other lists don't.
+            .filter(|i| today || i.status == Status::Open || i.uuid == item.uuid)
+            .collect();
+        let Some(from) = order.iter().position(|i| i.uuid == item.uuid) else {
+            return;
+        };
+        let Some(to) = from
+            .checked_add_signed(step as isize)
+            .filter(|to| *to < order.len())
+        else {
+            return;
+        };
+        let neighbour = order[to];
+        // Things sorts these separately.
+        let apart = if today {
+            let place = |i: &Item| {
+                let area = i.area.as_ref().map(|a| a.uuid.clone());
+                (i.project_uuid().map(String::from), area)
+            };
+            self.snapshot.settings.group_today && place(&item) != place(neighbour)
+        } else {
+            item.kind != neighbour.kind
+        };
+        if apart || edits::is_new(&neighbour.uuid) {
+            return;
+        }
+        let write = Write::Reorder {
+            item: (item.kind, item.uuid.clone()),
+            before: step < 0,
+            neighbour: (neighbour.kind, neighbour.uuid.clone()),
+            list,
+        };
+        order.swap(from, to);
+        let uuids = order.into_iter().map(|i| i.uuid.clone()).collect();
+        self.outbox.push(write);
+        self.edits.reorder(today, uuids, Instant::now());
+        self.rebuild();
     }
 
     fn log_completed(&mut self) {

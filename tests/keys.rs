@@ -5,7 +5,7 @@ use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers};
 use things_rs::app::{App, Builtin, Focus, Key, Level, Popup};
 use things_rs::keys::{self, Keymap};
 use things_rs::model::{Kind, Status};
-use things_rs::writes::Write;
+use things_rs::writes::{self, ListName, Write};
 
 fn url(write: &Write) -> &str {
     match write {
@@ -640,4 +640,85 @@ fn the_log_completed_button_asks_first() {
     let mut app = app(&db);
     press(&mut app, "C");
     assert!(app.popup.is_none(), "no key of its own");
+}
+
+fn moved(app: &App) -> Vec<(String, bool, String, ListName)> {
+    let write = |w: &Write| match w {
+        Write::Reorder {
+            item,
+            before,
+            neighbour,
+            list,
+        } => (item.1.clone(), *before, neighbour.1.clone(), list.clone()),
+        other => panic!("{other:?}"),
+    };
+    app.outbox.iter().map(write).collect()
+}
+
+#[test]
+fn ctrl_j_and_k_move_an_item_in_today() {
+    let db = Db::new();
+    let mut app = app(&db);
+    let before: Vec<String> = shown(&app).into_iter().map(Into::into).collect();
+    let (first, second) = (before[0].clone(), before[1].clone());
+    press(&mut app, "^k");
+    assert!(app.outbox.is_empty(), "it's at the top already");
+    press(&mut app, "^j");
+    let today = ListName::Builtin("today");
+    let down = (first.clone(), false, second.clone(), today.clone());
+    assert_eq!(moved(&app), std::slice::from_ref(&down));
+    assert_eq!(shown(&app)[..2], [second.as_str(), first.as_str()]);
+    assert_eq!(selected(&app), first, "the cursor goes with it");
+    // An older or newer state of the database doesn't undo it.
+    app.set_snapshot(db.load());
+    assert_eq!(shown(&app)[..2], [second.as_str(), first.as_str()]);
+    press(&mut app, "^k");
+    assert_eq!(moved(&app), [down, (first, true, second, today)]);
+    assert_eq!(shown(&app), before);
+}
+
+#[test]
+fn today_and_this_evening_dont_mix() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "G^k");
+    assert_eq!(selected(&app), "MUM");
+    assert!(app.outbox.is_empty());
+}
+
+#[test]
+fn items_move_in_a_project_but_not_in_the_logbook() {
+    let db = Db::new();
+    // Things only sorts within a heading, and these have different ones.
+    let mut app = app(&db);
+    press(&mut app, "gplaunch\n^j");
+    assert!(app.outbox.is_empty());
+    db.run(
+        "UPDATE TMTask SET heading = NULL, project = 'PROJ-LAUNCH' WHERE uuid IN ('BRIEF', 'VENUE')",
+        [],
+    );
+    app.set_snapshot(db.load());
+    press(&mut app, "gg^j");
+    let list = ListName::Project("PROJ-LAUNCH".into());
+    assert_eq!(moved(&app), [("BRIEF".into(), false, "VENUE".into(), list)]);
+    assert_eq!(shown(&app), ["VENUE", "BRIEF"]);
+    app.write_failed("no".into());
+    assert_eq!(shown(&app), ["BRIEF", "VENUE"], "a failed move is undone");
+    app.outbox.clear();
+    press(&mut app, "gl^j");
+    assert!(app.outbox.is_empty() && app.toast.is_some());
+}
+
+#[test]
+fn a_move_is_written_the_way_things_wants_it() {
+    let json = writes::reorder(
+        &(Kind::Todo, "A1".into()),
+        true,
+        &(Kind::Project, "B2".into()),
+        &ListName::Area("C3".into()),
+    );
+    assert_eq!(
+        json,
+        r#"{"items":[{"type":"to-do","id":"A1"}],"position":{"before":{"type":"project","id":"B2"}},"list":{"type":"area","id":"C3"}}"#
+    );
 }
