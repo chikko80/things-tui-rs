@@ -199,6 +199,13 @@ impl Snapshot {
             .collect()
     }
 
+    /// The headings of a project, also those with nothing under them.
+    pub fn headings(&self, project: &str) -> impl Iterator<Item = &Item> {
+        self.open().filter(move |i| {
+            i.kind == Kind::Heading && i.project.as_ref().is_some_and(|p| p.uuid == project)
+        })
+    }
+
     pub fn heading_todos(&self, uuid: &str) -> impl Iterator<Item = &Item> {
         self.open().filter(move |i| {
             i.kind == Kind::Todo && i.heading.as_ref().is_some_and(|h| h.uuid == uuid)

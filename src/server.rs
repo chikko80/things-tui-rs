@@ -10,7 +10,7 @@ use std::time::Duration;
 /// Part of the app. It connects its input and output to the server.
 const CLIENT: &str = "/Applications/Things3.app/Contents/MacOS/thingscli";
 const PATIENCE: Duration = Duration::from_secs(10);
-const SETUP: &str = "Moving needs Things 3.26 or newer, with local MCP turned on in Things → \
+const SETUP: &str = "This needs Things 3.26 or newer, with local MCP turned on in Things → \
                      Settings → Advanced";
 
 /// Call a tool of the server. `arguments` is JSON.

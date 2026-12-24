@@ -25,6 +25,7 @@ pub enum Action {
     OpenInThings,
     Search,
     New,
+    NewHeading,
     Rename,
     Complete,
     Cancel,
@@ -103,6 +104,7 @@ pub const COMMANDS: &[Command] = &[
     ("open", "enter right", "open", Enter),
     ("search", "/", "search", Search),
     ("new", "o n", "new", New),
+    ("new-heading", "O", "new heading", NewHeading),
     ("rename", "i", "rename", Rename),
     ("done", "space", "done", Complete),
     ("cancel", "X", "cancel", Cancel),
@@ -495,7 +497,7 @@ pub const HELP: [&[Section]; 2] = [
         Section {
             title: "EDIT",
             rows: &[
-                (&["new"], "New to-do", "⌘N"),
+                (&["new", "new-heading"], "New to-do / heading", "⌘N ⇧⌘N"),
                 (&["rename"], "Rename", "Return"),
                 (&["open"], "Open project / rename", "Return"),
                 (&["done"], "Done, again to reopen", "⌘K"),

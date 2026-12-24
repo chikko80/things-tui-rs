@@ -6,6 +6,18 @@ use std::process::Command;
 use crate::model::{Item, Kind, Snapshot};
 use crate::server;
 
+/// An item for the server: its type and ID.
+pub type Entry = (&'static str, String);
+
+pub fn entry(item: &Item) -> Entry {
+    let kind = match item.kind {
+        Kind::Todo => "to-do",
+        Kind::Project => "project",
+        Kind::Heading => "heading",
+    };
+    (kind, item.uuid.clone())
+}
+
 /// Something to tell Things.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Write {
@@ -16,10 +28,15 @@ pub enum Write {
     LogCompleted,
     /// Put items, in this order, right before or after another one in a list.
     Reorder {
-        items: Vec<(Kind, String)>,
+        items: Vec<Entry>,
         before: bool,
-        neighbour: (Kind, String),
+        neighbour: Entry,
         list: ListName,
+    },
+    /// A new heading at the top of a project.
+    Heading {
+        title: String,
+        project: String,
     },
 }
 
@@ -49,6 +66,9 @@ impl Sender for SystemSender {
                 neighbour,
                 list,
             } => server::call("ReorderItems", &reorder(items, *before, neighbour, list)),
+            Write::Heading { title, project } => {
+                server::call("CreateOrUpdateItems", &new_heading(title, project))
+            }
             Write::LogCompleted => Self::script("log completed now", &[]),
         }
     }
@@ -92,23 +112,33 @@ impl SystemSender {
     }
 }
 
+/// The arguments of `CreateOrUpdateItems` for a new heading.
+pub fn new_heading(title: &str, project: &str) -> String {
+    format!(
+        r#"{{"items":[{{"type":"heading","attributes":{{"title":{},"list-id":"{project}"}}}}]}}"#,
+        json(title)
+    )
+}
+
+/// `text` as a JSON string.
+fn json(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// The arguments of `ReorderItems`. IDs only have letters and digits, so they
 /// need no escaping.
-pub fn reorder(
-    items: &[(Kind, String)],
-    before: bool,
-    neighbour: &(Kind, String),
-    list: &ListName,
-) -> String {
+pub fn reorder(items: &[Entry], before: bool, neighbour: &Entry, list: &ListName) -> String {
     let typed = |kind: &str, id: &str| format!(r#"{{"type":"{kind}","id":"{id}"}}"#);
-    let one = |(kind, id): &(Kind, String)| {
-        let kind = match kind {
-            Kind::Todo => "to-do",
-            Kind::Project => "project",
-            Kind::Heading => "heading",
-        };
-        typed(kind, id)
-    };
+    let one = |(kind, id): &Entry| typed(kind, id);
     let side = if before { "before" } else { "after" };
     let list = match list {
         ListName::Builtin(name) => format!(r#""{name}""#),

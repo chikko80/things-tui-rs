@@ -191,3 +191,42 @@ fn log_completed_is_at_the_bottom_of_the_sidebar() {
     line(&lines, "Move everything done to the Logbook?");
     line(&lines, "y Yes   n No");
 }
+
+#[test]
+fn the_details_are_only_as_tall_as_they_need() {
+    let db = Db::new();
+    let mut app = app(&db);
+    let rule = |app: &mut App| {
+        let lines = screen(app, 110, 50);
+        lines.iter().position(|l| l.contains("▔▔")).unwrap()
+    };
+    press(&mut app, "gi");
+    let short = rule(&mut app);
+    assert!(short > 40, "one to-do without notes needs little: {short}");
+    db.run(
+        "UPDATE TMTask SET notes = ? WHERE uuid = 'INBOX'",
+        ["a line\n".repeat(60)],
+    );
+    app.set_snapshot(db.load());
+    let long = rule(&mut app);
+    assert!(long < short && long >= 48 / 2, "{long} {short}");
+}
+
+#[test]
+fn a_project_shows_empty_headings_and_long_titles() {
+    let db = Db::new();
+    db.run(
+        "INSERT INTO TMTask (uuid, title, type, project, \"index\") VALUES \
+         ('HEAD-NEW', 'Just added', 2, 'PROJ-LAUNCH', -5)",
+        [],
+    );
+    let long = "A title that is quite a bit longer than fifty characters, really";
+    db.run("UPDATE TMTask SET title = ? WHERE uuid = 'BRIEF'", [long]);
+    let mut app = app(&db);
+    press(&mut app, "gplaunch\n");
+    let lines = screen(&mut app, 160, 30);
+    let row = |text: &str| lines.iter().position(|l| l.contains(text)).unwrap();
+    assert!(lines[row(long)].contains("☐"));
+    assert!(row(long) < row("Just added") && row("Just added") < row("Prep"));
+    assert!(row("Prep") < row("Book venue"));
+}

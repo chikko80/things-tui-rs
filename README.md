@@ -19,7 +19,7 @@ things-rs
 
 To change to-dos, open Things → Settings → General, turn on **Enable Things URLs**, click **Manage**, and generate a token if the box is empty.
 
-To move items up and down, you need Things 3.26 or newer, with **local MCP** turned on in Things → Settings → Advanced. That lets any AI app on your Mac use Things too, so leave it off if you don't need this.
+To move items up and down and to add headings, you need Things 3.26 or newer, with **local MCP** turned on in Things → Settings → Advanced. That lets any AI app on your Mac use Things too, so leave it off if you don't need this.
 
 - `THINGSDB`: path to the database, if it isn't in the usual place
 - `THINGS_TUI_ICONS=nerd`: use [Nerd Font](https://www.nerdfonts.com) icons
@@ -41,13 +41,14 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `ctrl+o` / `left` | Back |
 | `gx` | Show the item in the Things app |
 | `o` / `n` | New to-do in the current list |
+| `O` | New heading at the top of the current project |
 | `i` | Rename |
 | `enter` | Open a project, or rename a to-do |
 | `space` / `X` | Done (again to reopen) / cancel |
 | `yy` | Duplicate |
 | `dd` | Delete: move to the Things Trash |
 | `m` | Move: pick a project or area from a list |
-| `shift+down` / `shift+up` (or `alt+j` / `alt+k`) | Move the item down / up in its list; in the sidebar, a project within its area |
+| `shift+down` / `shift+up` (or `alt+j` / `alt+k`) | Move the item down / up in its list; in the sidebar, an area, or a project within its area |
 | `V` | Select several: stretch with `j` / `k`, then move them up, down or with `m`; `esc` stops |
 | `t` | Edit tags |
 | `st` `se` `sa` `ss` | Schedule for Today / This Evening / Anytime / Someday |

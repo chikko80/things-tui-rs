@@ -81,8 +81,22 @@ pub fn by_location(items: Vec<Item>) -> Vec<Group> {
     }))
 }
 
-pub fn by_heading(items: Vec<Item>) -> Vec<Group> {
-    ungrouped_first(group_by(items, |i| {
-        i.heading.as_ref().map(|h| h.title.clone())
-    }))
+/// A project's to-dos under its headings, in the order of the headings.
+pub fn by_heading<'a>(items: Vec<Item>, headings: impl Iterator<Item = &'a Item>) -> Vec<Group> {
+    let mut groups = single(Vec::new());
+    let mut uuids = vec![None];
+    for heading in headings {
+        uuids.push(Some(heading.uuid.clone()));
+        groups.push(Group {
+            label: Some(heading.title.clone()),
+            items: Vec::new(),
+        });
+    }
+    for item in items {
+        let uuid = item.heading.as_ref().map(|h| h.uuid.clone());
+        // Without its heading, a to-do goes on top.
+        let at = uuids.iter().position(|u| *u == uuid).unwrap_or(0);
+        groups[at].items.push(item);
+    }
+    groups
 }

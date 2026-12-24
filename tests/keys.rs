@@ -731,9 +731,9 @@ fn items_move_in_a_project_but_not_in_the_logbook() {
 #[test]
 fn a_move_is_written_the_way_things_wants_it() {
     let json = writes::reorder(
-        &[(Kind::Todo, "A1".into()), (Kind::Todo, "A2".into())],
+        &[("to-do", "A1".into()), ("to-do", "A2".into())],
         true,
-        &(Kind::Project, "B2".into()),
+        &("project", "B2".into()),
         &ListName::Area("C3".into()),
     );
     assert_eq!(
@@ -887,4 +887,46 @@ fn the_cursor_starts_in_the_list() {
     press(&mut app, "j");
     assert_eq!(app.current, Key::Builtin(Builtin::Today));
     assert_eq!(selected(&app), "VENUE");
+}
+
+#[test]
+fn areas_move_in_the_sidebar_with_their_projects() {
+    let db = Db::new();
+    let mut app = app(&db);
+    let labels = |app: &App| -> Vec<String> {
+        let rows = app.sidebar_rows();
+        let all = rows.iter().flatten().map(|n| app.sources[*n].label.clone());
+        all.skip(8).collect() // the lists and the project without an area
+    };
+    assert_eq!(labels(&app), ["Work", "Launch", "Home"]);
+    press(&mut app, "gpwork\nh~k");
+    assert!(app.outbox.is_empty(), "it's the first area");
+    press(&mut app, "~j");
+    let list = ListName::Builtin("sidebar");
+    assert_eq!(
+        moved(&app),
+        [("AREA-WORK".into(), false, "AREA-HOME".into(), list)]
+    );
+    assert_eq!(labels(&app), ["Home", "Work", "Launch"]);
+    assert_eq!(app.current, Key::Area("AREA-WORK".into()));
+    press(&mut app, "~j~k");
+    assert_eq!(labels(&app), ["Work", "Launch", "Home"]);
+}
+
+#[test]
+fn big_o_adds_a_heading_to_a_project() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "O");
+    assert!(app.prompt.is_none(), "Today has no headings");
+    press(&mut app, "gplaunch\nONext \"big\" steps\n");
+    let heading = Write::Heading {
+        title: "Next \"big\" steps".into(),
+        project: "PROJ-LAUNCH".into(),
+    };
+    assert_eq!(app.outbox, [heading]);
+    assert_eq!(
+        writes::new_heading("a \"b\" \\ é", "P1"),
+        r#"{"items":[{"type":"heading","attributes":{"title":"a \"b\" \\ é","list-id":"P1"}}]}"#
+    );
 }

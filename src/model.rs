@@ -324,8 +324,17 @@ impl Snapshot {
         self.items.insert(0, item);
     }
 
-    /// Put these items in this order, in the places they have now.
+    /// Put these items or areas in this order, in the places they have now.
     pub fn order(&mut self, uuids: &[String]) {
+        let place = |a: &Area| uuids.iter().position(|u| *u == a.uuid);
+        if self.areas.iter().all(|a| place(a).is_some()) {
+            self.areas.sort_by_key(place);
+            // Today can be grouped by area, and goes by this.
+            for (n, area) in (0..).zip(&mut self.areas) {
+                area.index = n;
+            }
+            return;
+        }
         let from: Vec<usize> = uuids
             .iter()
             .filter_map(|uuid| self.by_uuid.get(uuid).copied())

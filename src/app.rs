@@ -106,6 +106,7 @@ enum Ask {
     Tags(Item),
     Search,
     Jump,
+    NewHeading { project: String },
 }
 
 /// A line of text being typed.
@@ -454,7 +455,7 @@ impl App {
             Key::Builtin(Builtin::Someday) => groups::by_location(s.someday()),
             Key::Builtin(Builtin::Logbook) => groups::by_stop_date(s.logbook()),
             Key::Builtin(Builtin::Trash) => groups::single(s.trash()),
-            Key::Project(uuid) => groups::by_heading(s.project_todos(uuid)),
+            Key::Project(uuid) => groups::by_heading(s.project_todos(uuid), s.headings(uuid)),
             Key::Area(uuid) => groups::single(s.area_items(uuid)),
             Key::Search(query) => groups::by_location(s.search(query)),
             Key::LogCompleted => Vec::new(),
@@ -516,7 +517,9 @@ impl App {
         self.rows.clear();
         let mut item = 0;
         for (n, group) in self.groups.iter().enumerate() {
-            if group.items.is_empty() {
+            // Only a project shows its headings with nothing under them.
+            let heading = matches!(self.current, Key::Project(_)) && group.label.is_some();
+            if group.items.is_empty() && !heading {
                 continue;
             }
             if group.label.is_some() {
@@ -816,6 +819,7 @@ impl App {
             Action::OpenInThings => self.open_in_things(),
             Action::Search => self.ask(Ask::Search, "Find to-dos", ""),
             Action::New => self.new_todo(),
+            Action::NewHeading => self.new_heading(),
             Action::Rename => self.rename(),
             Action::Complete => self.complete(),
             Action::Cancel => self.cancel(),
@@ -1133,7 +1137,7 @@ impl App {
     /// Move the selected item past its neighbour.
     fn shift(&mut self, step: i32) {
         if self.focus == Focus::Sidebar {
-            return self.shift_project(step);
+            return self.shift_source(step);
         }
         let today = self.current == Key::Builtin(Builtin::Today);
         let Some(list) = self.current.sortable() else {
@@ -1193,9 +1197,9 @@ impl App {
             return self.notify(Level::Warning, "Things is still saving this, try again");
         }
         let write = Write::Reorder {
-            items: block.iter().map(|i| (i.kind, i.uuid.clone())).collect(),
+            items: block.iter().map(writes::entry).collect(),
             before: step < 0,
-            neighbour: (neighbour.kind, neighbour.uuid.clone()),
+            neighbour: writes::entry(neighbour),
             list,
         };
         if step < 0 {
@@ -1209,26 +1213,30 @@ impl App {
         self.rebuild();
     }
 
-    /// Move the current project past its neighbour in the sidebar: within its
-    /// area, or among the projects without one.
-    fn shift_project(&mut self, step: i32) {
-        let Key::Project(uuid) = self.current.clone() else {
-            return self.notify(Level::Warning, "Only projects can be moved in the sidebar");
+    /// Move the current project or area past its neighbour in the sidebar. A
+    /// project stays in its area, or among the projects without one.
+    fn shift_source(&mut self, step: i32) {
+        let entry = |key: &Key| match key {
+            Key::Project(uuid) => Some(("project", uuid.clone())),
+            Key::Area(uuid) => Some(("area", uuid.clone())),
+            _ => None,
+        };
+        let Some(moving) = entry(&self.current) else {
+            let text = "Only projects and areas can be moved in the sidebar";
+            return self.notify(Level::Warning, text);
         };
         let Some(at) = self.source_index() else {
             return;
         };
         let area = self.sources[at].area.clone();
-        let mut order: Vec<String> = self
+        let mut order: Vec<writes::Entry> = self
             .sources
             .iter()
             .filter(|s| s.area == area)
-            .filter_map(|s| match &s.key {
-                Key::Project(uuid) => Some(uuid.clone()),
-                _ => None,
-            })
+            .filter_map(|s| entry(&s.key))
+            .filter(|e| e.0 == moving.0)
             .collect();
-        let Some(from) = order.iter().position(|u| *u == uuid) else {
+        let Some(from) = order.iter().position(|e| *e == moving) else {
             return;
         };
         let Some(to) = from
@@ -1238,13 +1246,14 @@ impl App {
             return;
         };
         self.outbox.push(Write::Reorder {
-            items: vec![(Kind::Project, uuid)],
+            items: vec![moving],
             before: step < 0,
-            neighbour: (Kind::Project, order[to].clone()),
+            neighbour: order[to].clone(),
             list: area.map_or(ListName::Builtin("sidebar"), ListName::Area),
         });
         order.swap(from, to);
-        self.edits.reorder(false, order, Instant::now());
+        let uuids = order.into_iter().map(|(_, uuid)| uuid).collect();
+        self.edits.reorder(false, uuids, Instant::now());
         self.rebuild();
     }
 
@@ -1371,6 +1380,15 @@ impl App {
         });
     }
 
+    fn new_heading(&mut self) {
+        let Key::Project(uuid) = &self.current else {
+            return self.notify(Level::Warning, "Headings go in projects: open one first");
+        };
+        let project = uuid.clone();
+        let question = format!("New heading in {}", self.label);
+        self.ask(Ask::NewHeading { project }, question, "");
+    }
+
     fn new_todo(&mut self) {
         if self.current.target().is_none() {
             return self.notify(Level::Warning, "Can't add to this list");
@@ -1460,6 +1478,11 @@ impl App {
                 self.focus = Focus::List;
             }
             Ask::Jump => self.jump(&text),
+            Ask::NewHeading { project } => {
+                self.notify(Level::Info, format!("Added heading '{text}'"));
+                let title = text;
+                self.outbox.push(Write::Heading { title, project });
+            }
         }
     }
 

@@ -136,7 +136,10 @@ fn draw_main(frame: &mut Frame, app: &mut App, area: Rect) {
         ..area
     };
     let list_height = if app.show_detail {
-        rest.height * 2 / 3
+        // As tall as what is in it, with a line and a gap above, up to a third.
+        let content = wrapped_height(&detail_lines(app), detail_width(rest));
+        let most = rest.height - rest.height * 2 / 3;
+        rest.height - most.min(content as u16 + 2)
     } else {
         rest.height
     };
@@ -174,7 +177,9 @@ fn columns(app: &App, width: usize) -> (usize, usize) {
         // Titles come first: shrink, then drop, locations.
         places = if room >= 28 { room - 20 } else { 0 };
     }
-    let widest = (room - places.min(room)).clamp(12, TITLE_MAX);
+    // Without locations next to them, titles can have all the space.
+    let most = if places == 0 { usize::MAX } else { TITLE_MAX };
+    let widest = (room - places.min(room)).clamp(12, most);
     (titles.min(widest), places)
 }
 
@@ -280,6 +285,17 @@ fn scrollbar(buffer: &mut Buffer, track: Rect, scroll: usize, total: usize) {
     buffer.set_style(thumb, Style::new().bg(RULE));
 }
 
+fn detail_lines(app: &App) -> Vec<Line<'static>> {
+    match app.selected() {
+        Some(item) => style::detail_card(item, &app.snapshot),
+        None => vec![Line::from("Nothing selected").fg(FAINT)],
+    }
+}
+
+fn detail_width(area: Rect) -> u16 {
+    area.width.saturating_sub(8)
+}
+
 fn draw_detail(frame: &mut Frame, app: &mut App, area: Rect) {
     let buffer = frame.buffer_mut();
     if area.height == 0 {
@@ -290,13 +306,10 @@ fn draw_detail(frame: &mut Frame, app: &mut App, area: Rect) {
     let inner = Rect {
         x: area.x + 4,
         y: area.y + 2,
-        width: area.width.saturating_sub(8),
+        width: detail_width(area),
         height: area.height.saturating_sub(2),
     };
-    let lines = match app.selected() {
-        Some(item) => style::detail_card(item, &app.snapshot),
-        None => vec![Line::from("Nothing selected").fg(FAINT)],
-    };
+    let lines = detail_lines(app);
     app.areas.detail = inner;
     app.detail_scroll = scrolled(buffer, inner, lines, app.detail_scroll);
 }
@@ -328,7 +341,7 @@ fn wrapped_height(lines: &[Line], width: u16) -> usize {
         .iter()
         .map(|l| 1 + 2 * l.width() / width.max(1) as usize)
         .sum();
-    if lines.iter().all(|l| l.width() <= width as usize) {
+    if width == 0 || lines.iter().all(|l| l.width() <= width as usize) {
         return lines.len();
     }
     let area = Rect::new(0, 0, width, limit.min(2000) as u16);
