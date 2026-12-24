@@ -14,9 +14,10 @@ use ratatui::layout::{Position, Rect};
 
 use crate::dates;
 use crate::edits::{self, Edits};
+use crate::finder::{self, Finder, Found};
 use crate::groups::{self, Group};
 use crate::keys::{Action, Keymap, Match, Press};
-use crate::model::{Item, Kind, Link, Snapshot, Start, Status, today};
+use crate::model::{Item, Kind, Link, Snapshot, Status, today};
 use crate::style;
 use crate::writes::{self, Change, ListName, Target, Write};
 
@@ -104,7 +105,6 @@ enum Ask {
     When(Item),
     Deadline(Item),
     Tags(Item),
-    Search,
     Jump,
     NewHeading { project: String },
 }
@@ -226,14 +226,35 @@ impl MovePicker {
     }
 }
 
+/// What a yes/no question is about.
+pub enum Confirm {
+    /// Moving everything done to the Logbook.
+    LogCompleted,
+    DeleteHeading {
+        heading: Box<Item>,
+        todos: usize,
+    },
+}
+
+/// Move through the rows of a picker. True if the key was used.
+fn pick(selected: &mut usize, count: usize, key: KeyEvent) -> bool {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+        KeyCode::Down => *selected += 1,
+        KeyCode::Char('n') if ctrl => *selected += 1,
+        KeyCode::Up => *selected = selected.saturating_sub(1),
+        KeyCode::Char('p') if ctrl => *selected = selected.saturating_sub(1),
+        _ => return false,
+    }
+    *selected = (*selected).min(count.saturating_sub(1));
+    true
+}
+
 pub enum Popup {
     Help,
-    /// Asks before moving everything done to the Logbook.
-    LogCompleted,
-    Details {
-        item: Box<Item>,
-        scroll: u16,
-    },
+    Confirm(Confirm),
+    Find(Finder),
+    Details { item: Box<Item>, scroll: u16 },
     Move(MovePicker),
 }
 
@@ -680,6 +701,9 @@ impl App {
         } else if let Some(Popup::Move(picker)) = &mut self.popup {
             picker.filter.insert(text);
             picker.selected = 0;
+        } else if let Some(Popup::Find(finder)) = &mut self.popup {
+            finder.query.insert(text);
+            finder.update(&self.sources, &self.snapshot);
         }
     }
 
@@ -728,9 +752,11 @@ impl App {
     fn popup_key(&mut self, key: KeyEvent) {
         let close = match (&mut self.popup, key.code) {
             (Some(Popup::Help), KeyCode::Char('?' | 'q') | KeyCode::Esc) => true,
-            (Some(Popup::LogCompleted), code) => match code {
+            (Some(Popup::Confirm(_)), code) => match code {
                 KeyCode::Char('y' | 'Y') => {
-                    self.log_completed();
+                    if let Some(Popup::Confirm(confirm)) = self.popup.take() {
+                        self.confirmed(confirm);
+                    }
                     true
                 }
                 KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => true,
@@ -750,19 +776,22 @@ impl App {
             },
             (Some(Popup::Move(picker)), code) => match code {
                 KeyCode::Esc => true,
-                KeyCode::Down => {
-                    let last = picker.matches().len().saturating_sub(1);
-                    picker.selected = (picker.selected + 1).min(last);
-                    false
-                }
-                KeyCode::Up => {
-                    picker.selected = picker.selected.saturating_sub(1);
-                    false
-                }
                 KeyCode::Enter => return self.finish_move(),
                 _ => {
-                    if picker.filter.key(key) {
+                    let count = picker.matches().len();
+                    if !pick(&mut picker.selected, count, key) && picker.filter.key(key) {
                         picker.selected = 0;
+                    }
+                    false
+                }
+            },
+            (Some(Popup::Find(finder)), code) => match code {
+                KeyCode::Esc => true,
+                KeyCode::Enter => return self.finish_find(),
+                _ => {
+                    let count = finder.found.len();
+                    if !pick(&mut finder.selected, count, key) && finder.query.key(key) {
+                        finder.update(&self.sources, &self.snapshot);
                     }
                     false
                 }
@@ -820,12 +849,19 @@ impl App {
             Action::Enter if self.focus == Focus::List => self.enter(),
             Action::Enter => {}
             Action::OpenInThings => self.open_in_things(),
-            Action::Search => self.ask(Ask::Search, "Find to-dos", ""),
+            Action::Search => {
+                let mut finder = Finder::default();
+                finder.update(&self.sources, &self.snapshot);
+                self.popup = Some(Popup::Find(finder));
+            }
             Action::New => self.new_todo(),
             Action::NewHeading => self.new_heading(),
             Action::Rename => self.rename(),
             Action::Complete => self.complete(),
             Action::Cancel => self.cancel(),
+            Action::Delete if self.selected().is_some_and(|i| i.kind == Kind::Heading) => {
+                self.ask_delete_heading()
+            }
             Action::Delete => {
                 if let Some(item) = self.editable() {
                     if item.trashed {
@@ -835,7 +871,7 @@ impl App {
                     self.change(&item, Change::Trash, message);
                 }
             }
-            Action::LogCompleted => self.popup = Some(Popup::LogCompleted),
+            Action::LogCompleted => self.popup = Some(Popup::Confirm(Confirm::LogCompleted)),
             Action::Duplicate => {
                 if let Some(item) = self.editable() {
                     let message = format!("Duplicated '{}'", item.title);
@@ -1030,20 +1066,37 @@ impl App {
 
     fn show_parent(&mut self) {
         let Some(item) = self.selected() else { return };
-        let uuid = item.uuid.clone();
-        let key = match (item.project_uuid(), &item.area, item.start) {
-            (Some(project), _, _) => Key::Project(project.into()),
-            (None, Some(area), _) => Key::Area(area.uuid.clone()),
-            (None, None, Start::Inbox) => Key::Builtin(Builtin::Inbox),
-            (None, None, Start::Anytime) => Key::Builtin(Builtin::Anytime),
-            (None, None, Start::Someday) => Key::Builtin(Builtin::Someday),
-        };
+        let item = item.clone();
+        self.reveal(&item);
+    }
+
+    /// Go to an item in the list it belongs to.
+    fn reveal(&mut self, item: &Item) {
+        let key = finder::home(item);
         if !self.has_source(&key) {
             return self.notify(Level::Warning, "No parent list to show");
         }
         self.select_source(key, true);
-        let position = self.items().position(|i| i.uuid == uuid);
+        let position = self.items().position(|i| i.uuid == item.uuid);
         self.set_cursor(position.unwrap_or(0));
+    }
+
+    fn finish_find(&mut self) {
+        let Some(Popup::Find(finder)) = &self.popup else {
+            return;
+        };
+        let Some(found) = finder.found.get(finder.selected).cloned() else {
+            return;
+        };
+        self.popup = None;
+        self.anchor = None;
+        match found {
+            Found::List { key, .. } => self.select_source(key, true),
+            Found::Item { item, .. } => self.reveal(&item),
+            Found::All(query) => self.select_source(Key::Search(query), true),
+        }
+        self.focus = Focus::List;
+        self.apply_waiting();
     }
 
     fn jump(&mut self, text: &str) {
@@ -1366,6 +1419,66 @@ impl App {
         self.rebuild();
     }
 
+    fn confirmed(&mut self, confirm: Confirm) {
+        match confirm {
+            Confirm::LogCompleted => self.log_completed(),
+            Confirm::DeleteHeading { heading, .. } => self.delete_heading(&heading),
+        }
+    }
+
+    /// It can't be undone, so ask first, unless the heading is empty.
+    fn ask_delete_heading(&mut self) {
+        let Some(heading) = self.selected().cloned() else {
+            return;
+        };
+        match self.snapshot.heading_todos(&heading.uuid).count() {
+            0 => self.delete_heading(&heading),
+            todos => {
+                let confirm = Confirm::DeleteHeading {
+                    heading: Box::new(heading),
+                    todos,
+                };
+                self.popup = Some(Popup::Confirm(confirm));
+            }
+        }
+    }
+
+    fn delete_heading(&mut self, heading: &Item) {
+        let Some(project) = heading.project_uuid() else {
+            return;
+        };
+        self.outbox.push(Write::DeleteHeading(heading.uuid.clone()));
+        // Things puts its to-dos at the end of the heading above, if there is one.
+        let above = self
+            .snapshot
+            .headings(project)
+            .take_while(|h| h.uuid != heading.uuid)
+            .last();
+        let now = Instant::now();
+        let mut order: Vec<String> = self
+            .snapshot
+            .project_todos(project)
+            .into_iter()
+            .filter(|i| i.heading.as_ref().map(|h| &h.uuid) == above.map(|h| &h.uuid))
+            .map(|i| i.uuid)
+            .collect();
+        for todo in self.snapshot.heading_todos(&heading.uuid) {
+            let out = Change::Under {
+                heading: above.map(|h| Link {
+                    uuid: h.uuid.clone(),
+                    title: h.title.clone(),
+                }),
+                project: project.into(),
+            };
+            self.edits.change(&todo.uuid, out, now);
+            order.push(todo.uuid.clone());
+        }
+        self.edits.reorder(false, order, now);
+        self.edits.change(&heading.uuid, Change::Trash, now);
+        self.rebuild();
+        self.notify(Level::Info, format!("Deleted heading '{}'", heading.title));
+    }
+
     fn log_completed(&mut self) {
         self.outbox.push(Write::LogCompleted);
         // Don't keep showing what was just marked as done.
@@ -1596,10 +1709,6 @@ impl App {
                     style::hashtags(&tags, " ")
                 };
                 self.change(&item, Change::Tags(tags), format!("Tags: {shown}"));
-            }
-            Ask::Search => {
-                self.select_source(Key::Search(text), true);
-                self.focus = Focus::List;
             }
             Ask::Jump => self.jump(&text),
             Ask::NewHeading { project } => {

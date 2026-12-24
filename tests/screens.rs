@@ -149,7 +149,24 @@ fn any_size_draws_in_every_state() {
         ["a long note 日本語 ".repeat(40)],
     );
     for keys in [
-        "", "?", "K", "m", "i", "sd", "gu ", "b", "I", "gpwork\n", "gl", "Vj", "Vjm", "hG", "hG\n",
+        "",
+        "?",
+        "K",
+        "m",
+        "i",
+        "sd",
+        "gu ",
+        "b",
+        "I",
+        "gpwork\n",
+        "gl",
+        "Vj",
+        "Vjm",
+        "hG",
+        "hG\n",
+        "/",
+        "/a",
+        "gplaunch\njdd",
     ] {
         let mut app = app(&db);
         press(&mut app, keys);
@@ -229,4 +246,21 @@ fn a_project_shows_empty_headings_and_long_titles() {
     assert!(lines[row(long)].contains("☐"));
     assert!(row(long) < row("Just added") && row("Just added") < row("Prep"));
     assert!(row("Prep") < row("Book venue"));
+}
+
+#[test]
+fn quick_find_and_deleting_a_heading_say_what_they_do() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "/launch");
+    let lines = screen(&mut app, 110, 40);
+    println!("{}", lines.join("\n"));
+    line(&lines, "◔  Launch  Work");
+    line(&lines, "☐  Book venue  Launch › Prep");
+    line(&lines, "Show all matches for “launch” as a list");
+    assert!(lines[39].starts_with(" enter Open"));
+    press(&mut app, "\x1bgplaunch\njdd");
+    let lines = screen(&mut app, 110, 40);
+    line(&lines, "Delete heading 'Prep'? Its to-do stays.");
+    line(&lines, "y Yes   n No");
 }

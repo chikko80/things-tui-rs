@@ -305,7 +305,7 @@ fn the_cursor_follows_its_item_when_data_changes() {
 fn search_then_open_in_things() {
     let db = Db::new();
     let mut app = app(&db);
-    press(&mut app, "/milk\n");
+    press(&mut app, "/milk^n\n");
     assert_eq!(shown(&app), ["MILK"]);
     press(&mut app, "gx");
     assert_eq!(only_url(&app), "things:///show?id=MILK");
@@ -585,7 +585,7 @@ fn your_own_keys_replace_the_default_ones() {
     press(&mut app, "^f");
     assert!(app.folds_changed);
     press(&mut app, "f");
-    assert!(app.prompt.is_some());
+    assert!(matches!(app.popup, Some(Popup::Find(_))));
     press(&mut app, "\x1bQ");
     assert!(app.quit);
 }
@@ -998,7 +998,7 @@ fn the_cursor_goes_on_headings() {
     assert_eq!(app.open_count(), 2, "headings aren't counted");
     press(&mut app, "j");
     assert_eq!(selected(&app), "HEAD-PREP");
-    for keys in ["dd", " ", "X", "st", "i", "m", "\n"] {
+    for keys in [" ", "X", "st", "i", "m", "\n"] {
         press(&mut app, keys);
         assert!(app.outbox.is_empty() && app.prompt.is_none() && app.popup.is_none());
     }
@@ -1023,4 +1023,96 @@ fn the_cursor_goes_on_headings() {
     );
     let added = &shown(&app)[3..];
     assert!(added.len() == 2 && added.contains(&"VENUE"), "{added:?}");
+}
+
+#[test]
+fn quick_find_goes_to_the_item_in_its_list() {
+    let db = Db::new();
+    for (typed, list, item) in [
+        ("milk", Key::Area("AREA-HOME".into()), "MILK"),
+        ("launch venue", Key::Project("PROJ-LAUNCH".into()), "VENUE"), // title and place
+        ("bkven", Key::Project("PROJ-LAUNCH".into()), "VENUE"),        // letters left out
+        ("prep", Key::Project("PROJ-LAUNCH".into()), "HEAD-PREP"),
+        ("errand", Key::Area("AREA-HOME".into()), "MILK"), // a tag
+        ("japan", Key::Project("PROJ-DREAM".into()), "DREAM"),
+        ("passport", Key::Builtin(Builtin::Upcoming), "LATER"),
+        ("inbox idea", Key::Builtin(Builtin::Inbox), "INBOX"),
+        ("work", Key::Area("AREA-WORK".into()), "PROJ-LAUNCH"),
+        ("logb", Key::Builtin(Builtin::Logbook), "CALLED"),
+    ] {
+        let mut app = app(&db);
+        press(&mut app, &format!("h/{typed}\n"));
+        assert_eq!((&app.current, selected(&app)), (&list, item), "{typed}");
+        assert!(app.popup.is_none() && app.focus == Focus::List);
+        press(&mut app, "^o");
+        assert_eq!(app.current, Key::Builtin(Builtin::Today), "{typed}");
+    }
+}
+
+#[test]
+fn quick_find_starts_with_the_lists_and_esc_changes_nothing() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "j/\x1b");
+    assert_eq!(selected(&app), "VENUE");
+    press(&mut app, "/^n^n^p\n"); // empty: Inbox, Today, …
+    assert_eq!(app.current, Key::Builtin(Builtin::Today));
+    press(&mut app, "/^p\n");
+    assert_eq!(app.current, Key::Builtin(Builtin::Inbox));
+    assert!(app.outbox.is_empty());
+}
+
+#[test]
+fn quick_find_skips_what_is_left_in_finished_projects() {
+    let db = Db::new();
+    db.run(
+        "UPDATE TMTask SET status = 3 WHERE uuid = 'PROJ-LAUNCH'",
+        [],
+    );
+    let mut app = app(&db);
+    press(&mut app, "/prep\n");
+    assert_eq!(app.current, Key::Search("prep".into()));
+}
+
+#[test]
+fn dd_deletes_a_heading_but_keeps_its_to_dos() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "gplaunch\njdd");
+    assert!(app.popup.is_some() && app.outbox.is_empty());
+    press(&mut app, "n");
+    assert!(app.popup.is_none() && app.outbox.is_empty());
+    press(&mut app, "ddy");
+    assert_eq!(app.outbox, [Write::DeleteHeading("HEAD-PREP".into())]);
+    assert_eq!(shown(&app), ["BRIEF", "VENUE"]);
+    assert_eq!(
+        writes::delete_heading("H1"),
+        r#"{"items":[{"type":"heading","id":"H1"}]}"#
+    );
+}
+
+#[test]
+fn the_to_dos_of_a_deleted_heading_go_to_the_one_above() {
+    let db = Db::new();
+    db.run(
+        "INSERT INTO TMTask (uuid, title, type, project, heading, \"index\") VALUES \
+         ('HEAD-LAST', 'Last', 2, 'PROJ-LAUNCH', NULL, 90), \
+         ('CLEAN', 'Clean up', 0, NULL, 'HEAD-LAST', -9)",
+        [],
+    );
+    let mut app = app(&db);
+    press(&mut app, "gplaunch\njjjddy");
+    assert_eq!(app.outbox, [Write::DeleteHeading("HEAD-LAST".into())]);
+    assert_eq!(shown(&app), ["BRIEF", "HEAD-PREP", "VENUE", "CLEAN"]);
+}
+
+#[test]
+fn dd_deletes_an_empty_heading_right_away() {
+    let db = Db::new();
+    db.run("DELETE FROM TMTask WHERE uuid = 'VENUE'", []);
+    let mut app = app(&db);
+    press(&mut app, "gplaunch\njdd");
+    assert!(app.popup.is_none());
+    assert_eq!(app.outbox, [Write::DeleteHeading("HEAD-PREP".into())]);
+    assert_eq!(shown(&app), ["BRIEF"]);
 }

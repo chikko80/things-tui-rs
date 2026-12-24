@@ -8,7 +8,8 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Clear, Paragraph, Widget, Wrap};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, Focus, Key, Level, ListRow, MovePicker, Popup, Toast};
+use crate::app::{App, Confirm, Field, Focus, Key, Level, ListRow, MovePicker, Popup, Toast};
+use crate::finder::Finder;
 use crate::keys;
 use crate::model::Kind;
 use crate::style::{self, AMBER, BG, BLUE, FAINT, FG, MUTED, RED, RULE, SIDEBAR, Spans};
@@ -390,7 +391,7 @@ fn draw_command(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 /// The text being typed, scrolled sideways to keep the cursor in view.
-fn draw_field(frame: &mut Frame, field: &crate::app::Field, area: Rect) {
+fn draw_field(frame: &mut Frame, field: &Field, area: Rect) {
     if area.is_empty() {
         return;
     }
@@ -407,7 +408,8 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let hints = match (&app.prompt, &app.popup) {
         (Some(_), _) => vec![("enter".into(), "OK"), ("esc".into(), "Cancel")],
         (None, Some(Popup::Move(_))) => vec![("enter".into(), "Move"), ("esc".into(), "Cancel")],
-        (None, Some(Popup::LogCompleted)) => vec![("y".into(), "Yes"), ("n".into(), "No")],
+        (None, Some(Popup::Find(_))) => vec![("enter".into(), "Open"), ("esc".into(), "Cancel")],
+        (None, Some(Popup::Confirm(_))) => vec![("y".into(), "Yes"), ("n".into(), "No")],
         (None, Some(_)) => vec![("esc".into(), "Close")],
         (None, None) => app.keys.footer(app.selection().is_some()),
     };
@@ -446,9 +448,21 @@ fn panel(frame: &mut Frame, screen: Rect, width: u16, height: u16) -> Rect {
 fn draw_popup(frame: &mut Frame, app: &mut App, screen: Rect) {
     match &mut app.popup {
         Some(Popup::Help) => draw_help(frame, &app.keys, screen),
-        Some(Popup::LogCompleted) => {
-            let inner = panel(frame, screen, 52, 5);
-            let question = vec![Span::raw("Move everything done to the Logbook?")];
+        Some(Popup::Confirm(confirm)) => {
+            let question = match confirm {
+                Confirm::LogCompleted => "Move everything done to the Logbook?".into(),
+                Confirm::DeleteHeading { heading, todos } => {
+                    let keep = match todos {
+                        1 => "Its to-do stays".into(),
+                        n => format!("Its {n} to-dos stay"),
+                    };
+                    let title = style::truncate(vec![Span::raw(heading.title.clone())], 30);
+                    let title: String = title.iter().map(|s| s.content.as_ref()).collect();
+                    format!("Delete heading '{title}'? {keep}.")
+                }
+            };
+            let inner = panel(frame, screen, (question.width() as u16 + 6).max(52), 5);
+            let question = vec![Span::raw(question)];
             put(frame.buffer_mut(), inner, inner.x, inner.y, question);
             let answers = vec![
                 Span::styled("y", Style::new().fg(AMBER).bold()),
@@ -465,6 +479,7 @@ fn draw_popup(frame: &mut Frame, app: &mut App, screen: Rect) {
             *scroll = scrolled(frame.buffer_mut(), inner, lines, *scroll);
         }
         Some(Popup::Move(picker)) => draw_move(frame, picker, screen),
+        Some(Popup::Find(finder)) => draw_find(frame, finder, screen),
         None => {}
     }
 }
@@ -535,26 +550,51 @@ fn draw_move(frame: &mut Frame, picker: &MovePicker, screen: Rect) {
     heading.extend(title);
     heading.push(Span::styled(" to…", muted));
     put(frame.buffer_mut(), inner, inner.x, inner.y, heading);
-    let filter = Rect {
+    let rows = matches
+        .iter()
+        .map(|d| style::destination(&d.key, &d.name, &d.area));
+    let hint = "Type to filter";
+    draw_picker(frame, inner, &picker.filter, hint, picker.selected, rows);
+}
+
+fn draw_find(frame: &mut Frame, finder: &Finder, screen: Rect) {
+    // Always the same size, so it doesn't jump around while you type.
+    let inner = panel(frame, screen, 90, 26.min(screen.height * 4 / 5));
+    let heading = Span::styled("Quick Find", Style::new().fg(MUTED));
+    put(frame.buffer_mut(), inner, inner.x, inner.y, vec![heading]);
+    let rows = finder.found.iter().map(style::found);
+    let hint = "To-dos, projects, areas, headings, tags, notes…";
+    draw_picker(frame, inner, &finder.query, hint, finder.selected, rows);
+}
+
+/// A line to type in, and below it the rows to pick from.
+fn draw_picker(
+    frame: &mut Frame,
+    inner: Rect,
+    field: &Field,
+    hint: &'static str,
+    selected: usize,
+    rows: impl ExactSizeIterator<Item = Spans>,
+) {
+    let entry = Rect {
         y: inner.y + 2,
         height: inner.height.saturating_sub(2).min(1),
         ..inner
     };
-    if picker.filter.text.is_empty() {
-        let hint = Span::styled("Type to filter", Style::new().fg(FAINT));
-        put(frame.buffer_mut(), filter, filter.x, filter.y, vec![hint]);
+    if field.text.is_empty() {
+        let hint = Span::styled(hint, Style::new().fg(FAINT));
+        put(frame.buffer_mut(), entry, entry.x, entry.y, vec![hint]);
     }
-    draw_field(frame, &picker.filter, filter);
+    draw_field(frame, field, entry);
     let list = Rect {
         y: inner.y + 4,
         height: inner.height.saturating_sub(4),
         ..inner
     };
     let buffer = frame.buffer_mut();
-    let scroll = follow(0, picker.selected, list.height as usize, matches.len());
-    let visible = matches.iter().enumerate().skip(scroll);
-    for (y, (n, destination)) in (list.y..list.bottom()).zip(visible) {
-        if n == picker.selected {
+    let scroll = follow(0, selected, list.height as usize, rows.len());
+    for (y, (n, row)) in (list.y..list.bottom()).zip(rows.enumerate().skip(scroll)) {
+        if n == selected {
             let line = Rect {
                 y,
                 height: 1,
@@ -562,14 +602,8 @@ fn draw_move(frame: &mut Frame, picker: &MovePicker, screen: Rect) {
             };
             buffer.set_style(line, selection(true, SIDEBAR));
         }
-        let row = style::destination(&destination.key, &destination.name, &destination.area);
-        put(
-            buffer,
-            list,
-            list.x,
-            y,
-            style::truncate(row, list.width as usize),
-        );
+        let row = style::truncate(row, list.width as usize);
+        put(buffer, list, list.x, y, row);
     }
 }
 

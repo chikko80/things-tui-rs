@@ -19,7 +19,7 @@ things-rs
 
 To change to-dos, open Things → Settings → General, turn on **Enable Things URLs**, click **Manage**, and generate a token if the box is empty.
 
-To move items up and down and to add headings, you need Things 3.26 or newer, with **local MCP** turned on in Things → Settings → Advanced. That lets any AI app on your Mac use Things too, so leave it off if you don't need this.
+To move items up and down and to add or delete headings, you need Things 3.26 or newer, with **local MCP** turned on in Things → Settings → Advanced. That lets any AI app on your Mac use Things too, so leave it off if you don't need this.
 
 - `THINGSDB`: path to the database, if it isn't in the usual place
 - `THINGS_TUI_ICONS=nerd`: use [Nerd Font](https://www.nerdfonts.com) icons
@@ -34,7 +34,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `h` / `l` | Focus the sidebar / focus the list, or open the selected project |
 | `gg` / `G` | Top / bottom |
 | `ctrl+d` / `ctrl+u` | Half a page down / up |
-| `/` | Search |
+| `/` | Quick Find: type a few letters of any to-do, project, area, heading, tag or note, pick with the arrows or `ctrl+n` / `ctrl+p`, and `enter` takes you there. The last row shows all matches as a list |
 | `gi` `gt` `gu` `ga` `gs` `gl` (or `1`–`6`) | Inbox, Today, Upcoming, Anytime, Someday, Logbook |
 | `gp` | Go to a list, project or area by name |
 | `L` | Show in parent list |
@@ -46,7 +46,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `enter` | Open a project, or rename a to-do |
 | `space` / `X` | Done (again to reopen) / cancel |
 | `yy` | Duplicate |
-| `dd` | Delete: move to the Things Trash |
+| `dd` | Delete: move to the Things Trash. A heading is deleted for good, but its to-dos stay: they go to the heading above; it asks first unless the heading is empty |
 | `m` | Move: pick a project or area from a list |
 | `shift+down` / `shift+up` (or `alt+j` / `alt+k`) | Move the item down / up in its list, in a project also to the next heading; a heading moves with all its to-dos; in the sidebar, an area, or a project within its area |
 | `V` | Select several: stretch with `j` / `k`, then move them up, down or with `m`; `esc` stops |
@@ -104,7 +104,7 @@ Times are medians, from the key press to the last output of the app, so without 
 
 - `model.rs` loads the whole database into memory; `lists.rs` and `groups.rs` derive every list from that.
 - `runtime.rs` has one thread each for the keyboard, the database (it reloads when Things saves) and sending changes. The main thread only draws, and sleeps when nothing happens.
-- `app.rs` holds the state and what keys do, `keys.rs` the key map, `ui.rs` and `style.rs` the looks, `writes.rs` what is sent to Things, `server.rs` talks to its local MCP server, `edits.rs` changes that Things hasn't saved yet.
+- `app.rs` holds the state and what keys do, `keys.rs` the key map, `ui.rs` and `style.rs` the looks, `writes.rs` what is sent to Things, `server.rs` talks to its local MCP server, `finder.rs` is Quick Find, `edits.rs` changes that Things hasn't saved yet.
 
 Things doesn't confirm changes, so the app shows a change right away and holds on to it for five seconds while it watches the database. After that, the database has the last word.
 

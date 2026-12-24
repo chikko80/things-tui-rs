@@ -3,6 +3,7 @@
 pub mod app;
 pub mod dates;
 pub mod edits;
+pub mod finder;
 pub mod folds;
 pub mod groups;
 pub mod keys;

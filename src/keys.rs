@@ -102,7 +102,7 @@ pub const COMMANDS: &[Command] = &[
     ("parent", "L", "parent list", Parent),
     ("back", "ctrl+o left", "back", Back),
     ("open", "enter right", "open", Enter),
-    ("search", "/", "search", Search),
+    ("search", "/", "quick find", Search),
     ("new", "o n", "new", New),
     ("new-heading", "O", "new heading", NewHeading),
     ("rename", "i", "rename", Rename),
@@ -435,7 +435,7 @@ const FOOTER: &[(&str, &str)] = &[
     ("tags", "Tags"),
     ("schedule-*", "Schedule…"),
     ("go-*", "Go to…"),
-    ("search", "Search"),
+    ("search", "Find"),
     ("help", "Keys"),
     ("quit", "Quit"),
 ];
@@ -460,7 +460,7 @@ pub const HELP: [&[Section]; 2] = [
                     "Half page down / up",
                     "",
                 ),
-                (&["search"], "Search", "⌘F"),
+                (&["search"], "Quick Find", "⌘F"),
             ],
         },
         Section {

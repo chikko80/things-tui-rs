@@ -8,6 +8,7 @@ use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{Builtin, Key};
+use crate::finder::Found;
 use crate::model::{Item, Kind, Snapshot, Start, Status, today};
 
 const fn rgb(hex: u32) -> Color {
@@ -545,4 +546,20 @@ pub fn destination(key: &Key, name: &str, area: &str) -> Spans {
         spans.push(span(format!("  {area}"), FAINT));
     }
     spans
+}
+
+/// A row of Quick Find.
+pub fn found(found: &Found) -> Spans {
+    match found {
+        Found::List { key, name, area } => destination(key, name, area),
+        Found::Item { item, place } => {
+            let mut spans = row_title(item);
+            spans.push(span(format!("  {place}"), FAINT));
+            spans
+        }
+        Found::All(query) => vec![
+            span(icons().search, MUTED),
+            span(format!("  Show all matches for “{query}” as a list"), MUTED),
+        ],
+    }
 }

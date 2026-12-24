@@ -44,6 +44,8 @@ pub enum Write {
         title: String,
         project: String,
     },
+    /// Delete a heading for good; its to-dos go to the heading above.
+    DeleteHeading(String),
 }
 
 /// A list as the server calls it.
@@ -83,6 +85,7 @@ impl Sender for SystemSender {
             Write::Heading { title, project } => {
                 server::call("CreateOrUpdateItems", &new_heading(title, project))
             }
+            Write::DeleteHeading(uuid) => server::call("DeleteItems", &delete_heading(uuid)),
             Write::LogCompleted => Self::script("log completed now", &[]),
         }
     }
@@ -132,6 +135,11 @@ pub fn new_heading(title: &str, project: &str) -> String {
         r#"{{"items":[{{"type":"heading","attributes":{{"title":{},"list-id":"{project}"}}}}]}}"#,
         json(title)
     )
+}
+
+/// The arguments of `DeleteItems` for a heading.
+pub fn delete_heading(uuid: &str) -> String {
+    format!(r#"{{"items":[{{"type":"heading","id":"{uuid}"}}]}}"#)
 }
 
 /// The arguments of `CreateOrUpdateItems` to put to-dos under a heading.

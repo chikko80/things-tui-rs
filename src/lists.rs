@@ -20,7 +20,7 @@ impl Snapshot {
             .filter(|i| !i.template && !i.trashed && !i.parent_trashed)
     }
 
-    fn open(&self) -> impl Iterator<Item = &Item> {
+    pub(crate) fn open(&self) -> impl Iterator<Item = &Item> {
         self.live().filter(|i| i.status == Status::Open)
     }
 
@@ -210,17 +210,5 @@ impl Snapshot {
         self.open().filter(move |i| {
             i.kind == Kind::Todo && i.heading.as_ref().is_some_and(|h| h.uuid == uuid)
         })
-    }
-
-    /// Open items whose title, notes or area contain `query`, ignoring case.
-    pub fn search(&self, query: &str) -> Vec<Item> {
-        let needle = query.to_lowercase();
-        let hit = |text: &str| text.to_lowercase().contains(&needle);
-        self.open()
-            .filter(|i| {
-                hit(&i.title) || hit(&i.notes) || i.area.as_ref().is_some_and(|a| hit(&a.title))
-            })
-            .cloned()
-            .collect()
     }
 }
