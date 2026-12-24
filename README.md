@@ -40,7 +40,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `L` | Show in parent list |
 | `ctrl+o` / `left` | Back |
 | `gx` | Show the item in the Things app |
-| `o` / `n` | New to-do in the current list |
+| `o` / `n` | New to-do in the current list, or under the heading you are at |
 | `O` | New heading at the top of the current project |
 | `i` | Rename |
 | `enter` | Open a project, or rename a to-do |
@@ -48,7 +48,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `yy` | Duplicate |
 | `dd` | Delete: move to the Things Trash |
 | `m` | Move: pick a project or area from a list |
-| `shift+down` / `shift+up` (or `alt+j` / `alt+k`) | Move the item down / up in its list; in the sidebar, an area, or a project within its area |
+| `shift+down` / `shift+up` (or `alt+j` / `alt+k`) | Move the item down / up in its list, in a project also to the next heading; a heading moves with all its to-dos; in the sidebar, an area, or a project within its area |
 | `V` | Select several: stretch with `j` / `k`, then move them up, down or with `m`; `esc` stops |
 | `t` | Edit tags |
 | `st` `se` `sa` `ss` | Schedule for Today / This Evening / Anytime / Someday |

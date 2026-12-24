@@ -327,7 +327,7 @@ impl Snapshot {
     /// Put these items or areas in this order, in the places they have now.
     pub fn order(&mut self, uuids: &[String]) {
         let place = |a: &Area| uuids.iter().position(|u| *u == a.uuid);
-        if self.areas.iter().all(|a| place(a).is_some()) {
+        if !self.areas.is_empty() && self.areas.iter().all(|a| place(a).is_some()) {
             self.areas.sort_by_key(place);
             // Today can be grouped by area, and goes by this.
             for (n, area) in (0..).zip(&mut self.areas) {

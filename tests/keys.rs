@@ -267,16 +267,16 @@ fn without_a_token_nothing_is_sent() {
 fn done_items_stay_in_place_until_you_leave() {
     let db = Db::new();
     let mut app = app(&db);
-    press(&mut app, "gplaunch\nj ");
+    press(&mut app, "gplaunch\njj ");
     db.run(
         "UPDATE TMTask SET status = 3, stopDate = ? WHERE uuid = 'VENUE'",
         [common::hours_ago(0)],
     );
     app.set_snapshot(db.load());
-    assert_eq!(shown(&app), ["BRIEF", "VENUE"]);
+    assert_eq!(shown(&app), ["BRIEF", "HEAD-PREP", "VENUE"]);
     assert_eq!(selected(&app), "VENUE");
     press(&mut app, "gt^o");
-    assert_eq!(shown(&app), ["BRIEF"]);
+    assert_eq!(shown(&app), ["BRIEF", "HEAD-PREP"]);
 }
 
 #[test]
@@ -708,10 +708,8 @@ fn today_and_this_evening_dont_mix() {
 #[test]
 fn items_move_in_a_project_but_not_in_the_logbook() {
     let db = Db::new();
-    // Things only sorts within a heading, and these have different ones.
     let mut app = app(&db);
-    press(&mut app, "gplaunch\n~j");
-    assert!(app.outbox.is_empty());
+    press(&mut app, "gplaunch\n");
     db.run(
         "UPDATE TMTask SET heading = NULL, project = 'PROJ-LAUNCH' WHERE uuid IN ('BRIEF', 'VENUE')",
         [],
@@ -720,9 +718,13 @@ fn items_move_in_a_project_but_not_in_the_logbook() {
     press(&mut app, "gg~j");
     let list = ListName::Project("PROJ-LAUNCH".into());
     assert_eq!(moved(&app), [("BRIEF".into(), false, "VENUE".into(), list)]);
-    assert_eq!(shown(&app), ["VENUE", "BRIEF"]);
+    assert_eq!(shown(&app)[..2], ["VENUE", "BRIEF"]);
     app.write_failed("no".into());
-    assert_eq!(shown(&app), ["BRIEF", "VENUE"], "a failed move is undone");
+    assert_eq!(
+        shown(&app)[..2],
+        ["BRIEF", "VENUE"],
+        "a failed move is undone"
+    );
     app.outbox.clear();
     press(&mut app, "gl~j");
     assert!(app.outbox.is_empty() && app.toast.is_some());
@@ -929,4 +931,96 @@ fn big_o_adds_a_heading_to_a_project() {
         writes::new_heading("a \"b\" \\ é", "P1"),
         r#"{"items":[{"type":"heading","attributes":{"title":"a \"b\" \\ é","list-id":"P1"}}]}"#
     );
+}
+
+#[test]
+fn to_dos_move_on_to_the_next_heading() {
+    let db = Db::new();
+    db.run(
+        "INSERT INTO TMTask (uuid, title, type, project, \"index\") VALUES \
+         ('HEAD-LAST', 'Last', 2, 'PROJ-LAUNCH', 90)",
+        [],
+    );
+    let mut app = app(&db);
+    press(&mut app, "gplaunch\n");
+    let groups = |app: &App| -> Vec<Vec<String>> {
+        let ids = |g: &things_rs::groups::Group| {
+            let todos = g.items.iter().filter(|i| i.kind == Kind::Todo);
+            todos.map(|i| i.uuid.clone()).collect()
+        };
+        app.groups.iter().map(ids).collect()
+    };
+    assert_eq!(groups(&app), [vec!["BRIEF"], vec!["VENUE"], vec![]]);
+    press(&mut app, "~k");
+    assert!(app.outbox.is_empty(), "nothing is above it");
+
+    press(&mut app, "~j");
+    let under = |heading: Option<&str>| Write::Under {
+        items: vec![("to-do", "BRIEF".into())],
+        heading: heading.map(Into::into),
+        project: "PROJ-LAUNCH".into(),
+    };
+    assert_eq!(app.outbox[0], under(Some("HEAD-PREP")));
+    let to_the_top = matches!(&app.outbox[1], Write::Reorder { before: true, neighbour, .. } if neighbour.1 == "VENUE");
+    assert!(to_the_top && app.outbox.len() == 2);
+    assert_eq!(groups(&app), [vec![], vec!["BRIEF", "VENUE"], vec![]]);
+    assert_eq!(selected(&app), "BRIEF");
+
+    app.outbox.clear();
+    press(&mut app, "~j~j");
+    assert_eq!(app.outbox.len(), 2, "past VENUE, then to the empty one");
+    assert_eq!(app.outbox[1], under(Some("HEAD-LAST")));
+    assert_eq!(groups(&app), [vec![], vec!["VENUE"], vec!["BRIEF"]]);
+    press(&mut app, "~j");
+    assert_eq!(app.outbox.len(), 2, "that was the last one");
+
+    app.outbox.clear();
+    press(&mut app, "~k~k~k");
+    assert_eq!(app.outbox.last(), Some(&under(None)));
+    assert_eq!(groups(&app), [vec!["BRIEF"], vec!["VENUE"], vec![]]);
+    assert_eq!(
+        writes::put_under(&[("to-do", "A1".into())], Some("H1"), "P1"),
+        r#"{"items":[{"type":"to-do","id":"A1","operation":"update","attributes":{"heading-id":"H1"}}]}"#
+    );
+}
+
+#[test]
+fn the_cursor_goes_on_headings() {
+    let db = Db::new();
+    db.run(
+        "INSERT INTO TMTask (uuid, title, type, project, \"index\") VALUES \
+         ('HEAD-LAST', 'Last', 2, 'PROJ-LAUNCH', 90)",
+        [],
+    );
+    let mut app = app(&db);
+    press(&mut app, "gplaunch\n");
+    assert_eq!(shown(&app), ["BRIEF", "HEAD-PREP", "VENUE", "HEAD-LAST"]);
+    assert_eq!(app.open_count(), 2, "headings aren't counted");
+    press(&mut app, "j");
+    assert_eq!(selected(&app), "HEAD-PREP");
+    for keys in ["dd", " ", "X", "st", "i", "m", "\n"] {
+        press(&mut app, keys);
+        assert!(app.outbox.is_empty() && app.prompt.is_none() && app.popup.is_none());
+    }
+
+    // It takes its to-dos along.
+    press(&mut app, "~j");
+    let list = ListName::Project("PROJ-LAUNCH".into());
+    assert_eq!(
+        moved(&app),
+        [("HEAD-PREP".into(), false, "HEAD-LAST".into(), list)]
+    );
+    assert_eq!(shown(&app), ["BRIEF", "HEAD-LAST", "HEAD-PREP", "VENUE"]);
+    assert_eq!(selected(&app), "HEAD-PREP");
+    press(&mut app, "~j");
+    assert_eq!(app.outbox.len(), 1, "it's the last one");
+
+    app.outbox.clear();
+    press(&mut app, "oTea\n");
+    assert_eq!(
+        only_url(&app),
+        "things:///add?title=Tea&list-id=PROJ-LAUNCH&heading-id=HEAD-PREP"
+    );
+    let added = &shown(&app)[3..];
+    assert!(added.len() == 2 && added.contains(&"VENUE"), "{added:?}");
 }

@@ -81,7 +81,8 @@ pub fn by_location(items: Vec<Item>) -> Vec<Group> {
     }))
 }
 
-/// A project's to-dos under its headings, in the order of the headings.
+/// A project's to-dos under its headings, in the order of the headings. Each
+/// heading is the first item of its group, so the cursor can go there.
 pub fn by_heading<'a>(items: Vec<Item>, headings: impl Iterator<Item = &'a Item>) -> Vec<Group> {
     let mut groups = single(Vec::new());
     let mut uuids = vec![None];
@@ -89,7 +90,7 @@ pub fn by_heading<'a>(items: Vec<Item>, headings: impl Iterator<Item = &'a Item>
         uuids.push(Some(heading.uuid.clone()));
         groups.push(Group {
             label: Some(heading.title.clone()),
-            items: Vec::new(),
+            items: vec![heading.clone()],
         });
     }
     for item in items {

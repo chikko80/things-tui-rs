@@ -3,7 +3,7 @@
 
 use std::process::Command;
 
-use crate::model::{Item, Kind, Snapshot};
+use crate::model::{Item, Kind, Link, Snapshot};
 use crate::server;
 
 /// An item for the server: its type and ID.
@@ -32,6 +32,12 @@ pub enum Write {
         before: bool,
         neighbour: Entry,
         list: ListName,
+    },
+    /// Put to-dos of a project under one of its headings, or under none.
+    Under {
+        items: Vec<Entry>,
+        heading: Option<String>,
+        project: String,
     },
     /// A new heading at the top of a project.
     Heading {
@@ -66,6 +72,14 @@ impl Sender for SystemSender {
                 neighbour,
                 list,
             } => server::call("ReorderItems", &reorder(items, *before, neighbour, list)),
+            Write::Under {
+                items,
+                heading,
+                project,
+            } => server::call(
+                "CreateOrUpdateItems",
+                &put_under(items, heading.as_deref(), project),
+            ),
             Write::Heading { title, project } => {
                 server::call("CreateOrUpdateItems", &new_heading(title, project))
             }
@@ -118,6 +132,19 @@ pub fn new_heading(title: &str, project: &str) -> String {
         r#"{{"items":[{{"type":"heading","attributes":{{"title":{},"list-id":"{project}"}}}}]}}"#,
         json(title)
     )
+}
+
+/// The arguments of `CreateOrUpdateItems` to put to-dos under a heading.
+pub fn put_under(items: &[Entry], heading: Option<&str>, project: &str) -> String {
+    let place = match heading {
+        Some(heading) => format!(r#""heading-id":"{heading}""#),
+        None => format!(r#""list-id":"{project}""#),
+    };
+    let one = |(kind, id): &Entry| {
+        format!(r#"{{"type":"{kind}","id":"{id}","operation":"update","attributes":{{{place}}}}}"#)
+    };
+    let items: Vec<String> = items.iter().map(one).collect();
+    format!(r#"{{"items":[{}]}}"#, items.join(","))
 }
 
 /// `text` as a JSON string.
@@ -185,6 +212,11 @@ pub enum Change {
     Completed(bool),
     Canceled,
     MoveTo(String),
+    /// Under a heading of a project, or under none. Goes out as `Write::Under`.
+    Under {
+        heading: Option<Link>,
+        project: String,
+    },
     Duplicate,
     Trash,
 }
@@ -201,7 +233,7 @@ impl Change {
             Change::Canceled => ("canceled", "true".into()),
             Change::MoveTo(uuid) => ("list-id", uuid.clone()),
             Change::Duplicate => ("duplicate", "true".into()),
-            Change::Trash => return None,
+            Change::Trash | Change::Under { .. } => return None,
         })
     }
 
@@ -232,8 +264,10 @@ pub fn update(snapshot: &Snapshot, item: &Item, change: &Change) -> Result<Write
         Kind::Project => "update-project",
         Kind::Heading => return Err("Only to-dos and projects can be changed this way".into()),
     };
-    let Some(param) = change.param() else {
-        return Ok(Write::Trash(item.kind, item.uuid.clone()));
+    let param = match (change.param(), change) {
+        (Some(param), _) => param,
+        (None, Change::Trash) => return Ok(Write::Trash(item.kind, item.uuid.clone())),
+        (None, _) => return Err("This can't be sent as a link".into()),
     };
     let token = snapshot.settings.token.clone().ok_or(
         "Things needs a token for changes. In Things → Settings → General, turn on Enable \
@@ -249,6 +283,7 @@ pub enum Target {
     Inbox,
     When(&'static str),
     List(String),
+    Heading { heading: String, project: String },
 }
 
 pub fn add_todo(title: &str, target: &Target) -> String {
@@ -257,6 +292,10 @@ pub fn add_todo(title: &str, target: &Target) -> String {
         Target::Inbox => {}
         Target::When(when) => params.push(("when", when.to_string())),
         Target::List(uuid) => params.push(("list-id", uuid.clone())),
+        Target::Heading { heading, project } => {
+            params.push(("list-id", project.clone()));
+            params.push(("heading-id", heading.clone()));
+        }
     }
     url("add", &params)
 }

@@ -16,7 +16,7 @@ use crate::dates;
 use crate::edits::{self, Edits};
 use crate::groups::{self, Group};
 use crate::keys::{Action, Keymap, Match, Press};
-use crate::model::{Item, Kind, Snapshot, Start, Status, today};
+use crate::model::{Item, Kind, Link, Snapshot, Start, Status, today};
 use crate::style;
 use crate::writes::{self, Change, ListName, Target, Write};
 
@@ -517,16 +517,17 @@ impl App {
         self.rows.clear();
         let mut item = 0;
         for (n, group) in self.groups.iter().enumerate() {
-            // Only a project shows its headings with nothing under them.
-            let heading = matches!(self.current, Key::Project(_)) && group.label.is_some();
-            if group.items.is_empty() && !heading {
+            if group.items.is_empty() {
                 continue;
             }
             if group.label.is_some() {
                 if !self.rows.is_empty() {
                     self.rows.push(ListRow::Gap);
                 }
-                self.rows.push(ListRow::Heading(n));
+                // In a project the heading is an item itself.
+                if group.items[0].kind != Kind::Heading {
+                    self.rows.push(ListRow::Heading(n));
+                }
             }
             for _ in &group.items {
                 self.rows.push(ListRow::Item(item));
@@ -572,7 +573,9 @@ impl App {
     }
 
     pub fn open_count(&self) -> usize {
-        self.items().filter(|i| i.status == Status::Open).count()
+        self.items()
+            .filter(|i| i.status == Status::Open && i.kind != Kind::Heading)
+            .count()
     }
 
     pub fn cursor_row(&self) -> usize {
@@ -1145,6 +1148,12 @@ impl App {
         };
         let block = self.chosen();
         let Some(first) = block.first() else { return };
+        if block.iter().any(|i| i.kind == Kind::Heading) {
+            return match &block[..] {
+                [heading] => self.shift_group(heading, step),
+                _ => self.notify(Level::Warning, "Select only to-dos under one heading"),
+            };
+        }
         if block.iter().any(|i| edits::is_new(&i.uuid)) {
             return self.notify(Level::Warning, "Things is still saving this, try again");
         }
@@ -1157,6 +1166,7 @@ impl App {
             .iter()
             // Today keeps its done items until they are logged, other lists don't.
             .filter(|i| today || i.status == Status::Open || inside(i))
+            .filter(|i| i.kind != Kind::Heading)
             .collect();
         if order.iter().filter(|i| inside(i)).count() < block.len() {
             return self.notify(Level::Warning, "Select only to-dos under one heading");
@@ -1171,7 +1181,7 @@ impl App {
             Some(end)
         };
         let Some(neighbour) = next.and_then(|n| order.get(n).copied()) else {
-            return;
+            return self.shift_heading(&block, step);
         };
         // Things sorts these separately.
         let apart = |i: &Item| {
@@ -1210,6 +1220,105 @@ impl App {
         let uuids = order.into_iter().map(|i| i.uuid.clone()).collect();
         self.outbox.push(write);
         self.edits.reorder(today, uuids, Instant::now());
+        self.rebuild();
+    }
+
+    /// Move a heading, with all that is under it, past the next one.
+    fn shift_group(&mut self, heading: &Item, step: i32) {
+        let Key::Project(project) = self.current.clone() else {
+            return;
+        };
+        let mut order: Vec<writes::Entry> = self
+            .snapshot
+            .headings(&project)
+            .map(writes::entry)
+            .collect();
+        let Some(from) = order.iter().position(|e| e.1 == heading.uuid) else {
+            return;
+        };
+        let Some(to) = from
+            .checked_add_signed(step as isize)
+            .filter(|to| *to < order.len())
+        else {
+            return;
+        };
+        self.outbox.push(Write::Reorder {
+            items: vec![writes::entry(heading)],
+            before: step < 0,
+            neighbour: order[to].clone(),
+            list: ListName::Project(project),
+        });
+        order.swap(from, to);
+        let uuids = order.into_iter().map(|(_, uuid)| uuid).collect();
+        self.edits.reorder(false, uuids, Instant::now());
+        self.rebuild();
+    }
+
+    /// Move to-dos on from the edge of a heading to the next one in the project.
+    fn shift_heading(&mut self, block: &[Item], step: i32) {
+        let Key::Project(project) = self.current.clone() else {
+            return;
+        };
+        // Like the groups: first the to-dos without a heading.
+        let headings: Vec<Option<Link>> = std::iter::once(None)
+            .chain(self.snapshot.headings(&project).map(|h| {
+                Some(Link {
+                    uuid: h.uuid.clone(),
+                    title: h.title.clone(),
+                })
+            }))
+            .collect();
+        let uuid = |link: &Option<Link>| link.as_ref().map(|l| l.uuid.clone());
+        let from = headings
+            .iter()
+            .position(|h| uuid(h) == uuid(&block[0].heading));
+        let Some(to) = from.and_then(|n| n.checked_add_signed(step as isize)) else {
+            return;
+        };
+        let Some(heading) = headings.get(to) else {
+            return;
+        };
+        let there: Vec<Item> = self
+            .snapshot
+            .project_todos(&project)
+            .into_iter()
+            .filter(|i| uuid(&i.heading) == uuid(heading))
+            .collect();
+        let items: Vec<writes::Entry> = block.iter().map(writes::entry).collect();
+        self.outbox.push(Write::Under {
+            items: items.clone(),
+            heading: uuid(heading),
+            project: project.clone(),
+        });
+        let next_to = if step > 0 {
+            there.first()
+        } else {
+            there.last()
+        };
+        if let Some(neighbour) = next_to {
+            self.outbox.push(Write::Reorder {
+                items,
+                before: step > 0,
+                neighbour: writes::entry(neighbour),
+                list: ListName::Project(project.clone()),
+            });
+        }
+        let now = Instant::now();
+        for item in block {
+            let change = Change::Under {
+                heading: heading.clone(),
+                project: project.clone(),
+            };
+            self.edits.change(&item.uuid, change, now);
+        }
+        let ids =
+            |items: &[Item]| -> Vec<String> { items.iter().map(|i| i.uuid.clone()).collect() };
+        let order = if step > 0 {
+            [ids(block), ids(&there)].concat()
+        } else {
+            [ids(&there), ids(block)].concat()
+        };
+        self.edits.reorder(false, order, now);
         self.rebuild();
     }
 
@@ -1389,6 +1498,21 @@ impl App {
         self.ask(Ask::NewHeading { project }, question, "");
     }
 
+    /// Where a new to-do goes: under the heading you are at, or else in the list.
+    fn target(&self) -> Option<Target> {
+        let heading = self.selected().and_then(|i| match i.kind {
+            Kind::Heading => Some(i.uuid.clone()),
+            _ => i.heading.as_ref().map(|h| h.uuid.clone()),
+        });
+        match (&self.current, heading) {
+            (Key::Project(project), Some(heading)) => Some(Target::Heading {
+                heading,
+                project: project.clone(),
+            }),
+            _ => self.current.target(),
+        }
+    }
+
     fn new_todo(&mut self) {
         if self.current.target().is_none() {
             return self.notify(Level::Warning, "Can't add to this list");
@@ -1436,7 +1560,7 @@ impl App {
         }
         match ask {
             Ask::New => {
-                if let Some(target) = self.current.target() {
+                if let Some(target) = self.target() {
                     self.outbox
                         .push(Write::Url(writes::add_todo(&text, &target)));
                     self.edits.add(&self.base, &text, &target, Instant::now());

@@ -48,6 +48,14 @@ impl Edits {
             Target::Inbox => {}
             Target::When(when) => apply(base, &mut item, &Change::When(when.to_string())),
             Target::List(uuid) => apply(base, &mut item, &Change::MoveTo(uuid.clone())),
+            Target::Heading { heading, project } => {
+                item.start = Start::Anytime;
+                let under = Change::Under {
+                    heading: base.link(heading),
+                    project: project.clone(),
+                };
+                apply(base, &mut item, &under);
+            }
         }
         self.added.push((item, now + HOLD));
     }
@@ -166,6 +174,12 @@ pub fn apply(base: &Snapshot, item: &mut Item, change: &Change) {
         }
         Change::When(when) => schedule(item, when),
         Change::MoveTo(uuid) => move_to(base, item, uuid),
+        Change::Under { heading, project } => {
+            let under = heading.is_some();
+            item.heading = heading.clone();
+            item.heading_project = under.then(|| project.clone());
+            item.project = if under { None } else { base.link(project) };
+        }
         Change::Trash => item.trashed = true,
         Change::Duplicate => {}
     }

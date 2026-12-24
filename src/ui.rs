@@ -10,6 +10,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Focus, Key, Level, ListRow, MovePicker, Popup, Toast};
 use crate::keys;
+use crate::model::Kind;
 use crate::style::{self, AMBER, BG, BLUE, FAINT, FG, MUTED, RED, RULE, SIDEBAR, Spans};
 
 const SIDEBAR_WIDTH: u16 = 34;
@@ -244,6 +245,11 @@ fn draw_list(buffer: &mut Buffer, app: &mut App, area: Rect) {
                         line,
                         selection(app.focus == Focus::List && *n == app.cursor, BG),
                     );
+                }
+                if item.kind == Kind::Heading {
+                    let heading = vec![style::group_heading(&item.title, &app.current)];
+                    put(buffer, area, title_x, y, heading);
+                    continue;
                 }
                 let title = style::truncate(style::row_title(item), title_width);
                 put(buffer, area, title_x, y, title);
