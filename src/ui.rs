@@ -248,7 +248,16 @@ fn draw_list(buffer: &mut Buffer, app: &mut App, area: Rect) {
                     );
                 }
                 if item.kind == Kind::Heading {
+                    let count = app.heading_count(&item.uuid);
+                    if count > 0 && app.folded.contains(&item.uuid) {
+                        let mark = Span::styled("▸", Style::new().fg(MUTED));
+                        put(buffer, area, title_x.saturating_sub(2), y, vec![mark]);
+                    }
+                    let count = format!(" ({count})");
+                    let room = (area.width as usize).saturating_sub(5 + count.len());
                     let heading = vec![style::group_heading(&item.title, &app.current)];
+                    let mut heading = style::truncate(heading, room);
+                    heading.push(Span::styled(count, Style::new().fg(MUTED)));
                     put(buffer, area, title_x, y, heading);
                     continue;
                 }

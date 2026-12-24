@@ -19,7 +19,7 @@ things-rs
 
 To change to-dos, open Things → Settings → General, turn on **Enable Things URLs**, click **Manage**, and generate a token if the box is empty.
 
-To move items up and down and to add or delete headings, you need Things 3.26 or newer, with **local MCP** turned on in Things → Settings → Advanced. That lets any AI app on your Mac use Things too, so leave it off if you don't need this.
+To undo, to move items up and down, and to add or delete headings, you need Things 3.26 or newer, with **local MCP** turned on in Things → Settings → Advanced. That lets any AI app on your Mac use Things too, so leave it off if you don't need this.
 
 - `THINGSDB`: path to the database, if it isn't in the usual place
 - `THINGS_TUI_ICONS=nerd`: use [Nerd Font](https://www.nerdfonts.com) icons
@@ -50,22 +50,26 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `m` | Move: pick a project or area from a list |
 | `shift+down` / `shift+up` (or `alt+j` / `alt+k`) | Move the item down / up in its list, in a project also to the next heading; a heading moves with all its to-dos; in the sidebar, an area, or a project within its area |
 | `V` | Select several: stretch with `j` / `k`, then move them up, down or with `m`; `esc` stops |
+| `.` | Do the last change again, to the item you are on now: done, delete, schedule, tags, move and so on |
+| `u` | Undo the last change made here; again for the one before |
 | `t` | Edit tags |
 | `st` `se` `sa` `ss` | Schedule for Today / This Evening / Anytime / Someday |
 | `sd` | Schedule for a day, with a reminder if you add a time: `tmw`, `fri`, `+3`, `2026-11-15`, `tmw@10:00` (24-hour) |
 | `]` `[` (`}` `{`) | Start date +/- 1 day (1 week) |
 | `D` | Deadline: `tmw`, `fri`, `+3`, `2026-11-15` |
-| `.` `,` (`>` `<`) | Deadline +/- 1 day (1 week) |
+| `>` `<` | Deadline +/- 1 day |
 | `K` / `I` | Details pop-up / show or hide the details pane |
 | `b` | Show/hide sidebar |
-| `f` | Fold / unfold the area you are in |
+| `f` | Fold / unfold the heading you are at, otherwise the area you are in (in the sidebar, always the area). The number after a heading is how many open to-dos it has |
 | `tab` | Next pane |
 | `ctrl+r` | Refresh |
 | `?` / `q` | Key help / quit |
 
 **Log Completed**, at the bottom of the sidebar, moves everything done to the Logbook: press `enter` on it, then `y`.
 
-Folded areas stay folded after a restart. They are kept in `~/Library/Application Support/things-tui-rs/folded-areas`.
+`u` takes back everything but **Log Completed**, until you quit. It doesn't see changes made in the Things app itself.
+
+Folded areas and headings stay folded after a restart. They are kept in `~/Library/Application Support/things-tui-rs/folded-areas`.
 
 ### Your own keys
 
@@ -104,7 +108,7 @@ Times are medians, from the key press to the last output of the app, so without 
 
 - `model.rs` loads the whole database into memory; `lists.rs` and `groups.rs` derive every list from that.
 - `runtime.rs` has one thread each for the keyboard, the database (it reloads when Things saves) and sending changes. The main thread only draws, and sleeps when nothing happens.
-- `app.rs` holds the state and what keys do, `keys.rs` the key map, `ui.rs` and `style.rs` the looks, `writes.rs` what is sent to Things, `server.rs` talks to its local MCP server, `finder.rs` is Quick Find, `edits.rs` changes that Things hasn't saved yet.
+- `app.rs` holds the state and what keys do, `keys.rs` the key map, `ui.rs` and `style.rs` the looks, `writes.rs` what is sent to Things, `server.rs` talks to its local MCP server, `finder.rs` is Quick Find, `undo.rs` is how to take changes back, `edits.rs` changes that Things hasn't saved yet.
 
 Things doesn't confirm changes, so the app shows a change right away and holds on to it for five seconds while it watches the database. After that, the database has the last word.
 

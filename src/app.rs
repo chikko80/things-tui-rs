@@ -19,6 +19,7 @@ use crate::groups::{self, Group};
 use crate::keys::{Action, Keymap, Match, Press};
 use crate::model::{Item, Kind, Link, Snapshot, Status, today};
 use crate::style;
+use crate::undo::{self, Order, Step, Undo};
 use crate::writes::{self, Change, ListName, Target, Write};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -236,6 +237,18 @@ pub enum Confirm {
     },
 }
 
+/// The last change, for doing it again.
+#[derive(Clone)]
+enum Repeat {
+    Do(Action),
+    /// An action that asks something, and what was answered.
+    Answer(Action, String),
+    MoveTo {
+        uuid: String,
+        name: String,
+    },
+}
+
 /// Move through the rows of a picker. True if the key was used.
 fn pick(selected: &mut usize, count: usize, key: KeyEvent) -> bool {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -291,6 +304,8 @@ pub struct App {
     pub current: Key,
     pub label: String,
     pub groups: Vec<Group>,
+    /// How many open to-dos folded headings hide.
+    hidden: usize,
     pub rows: Vec<ListRow>,
     /// The selected item, counting items only.
     pub cursor: usize,
@@ -310,7 +325,8 @@ pub struct App {
     pub areas: Areas,
     pub outbox: Vec<Write>,
     pub wants_reload: bool,
-    /// Areas whose projects are hidden in the sidebar.
+    /// Areas whose projects are hidden in the sidebar, and headings whose
+    /// to-dos are hidden in their project.
     pub folded: BTreeSet<String>,
     /// `folded` has changed and should be saved.
     pub folds_changed: bool,
@@ -318,6 +334,10 @@ pub struct App {
     /// Nothing has been read yet.
     pub loading: bool,
     history: Vec<Key>,
+    /// What `u` takes back, the latest last.
+    undos: Vec<Undo>,
+    /// What `.` does again.
+    last: Option<Repeat>,
     /// Items completed or canceled here stay in place until you leave the list.
     lingering: HashMap<String, Item>,
     /// A snapshot that arrived while a prompt or pop-up was open.
@@ -334,6 +354,7 @@ impl App {
             current: Key::Builtin(Builtin::Today),
             label: "Today".into(),
             groups: Vec::new(),
+            hidden: 0,
             rows: Vec::new(),
             cursor: 0,
             focus: Focus::List,
@@ -356,6 +377,8 @@ impl App {
             quit: false,
             loading: false,
             history: Vec::new(),
+            undos: Vec::new(),
+            last: None,
             lingering: HashMap::new(),
             waiting: None,
         };
@@ -395,6 +418,8 @@ impl App {
     /// A change didn't reach Things: go back to what the database says.
     pub fn write_failed(&mut self, error: String) {
         self.edits.clear();
+        // It isn't clear any more what there is to undo.
+        self.undos.clear();
         self.lingering.clear();
         self.rebuild();
         self.notify(Level::Error, error);
@@ -488,6 +513,7 @@ impl App {
         let previous = std::mem::take(&mut self.groups);
         self.groups = self.fetch();
         self.merge_lingering(&previous);
+        self.hide_folded();
         self.layout_rows();
         let last = self.items().count().saturating_sub(1);
         self.cursor = if keep_cursor {
@@ -532,6 +558,26 @@ impl App {
                 items.insert(position, kept);
             }
         }
+    }
+
+    /// Leave only the heading of folded groups.
+    fn hide_folded(&mut self) {
+        self.hidden = 0;
+        for group in &mut self.groups {
+            let folded = group
+                .items
+                .first()
+                .is_some_and(|i| i.kind == Kind::Heading && self.folded.contains(&i.uuid));
+            if folded {
+                let hidden = group.items.drain(1..);
+                self.hidden += hidden.filter(|i| i.status == Status::Open).count();
+            }
+        }
+    }
+
+    /// How many open to-dos are under a heading, folded or not.
+    pub fn heading_count(&self, uuid: &str) -> usize {
+        self.snapshot.heading_todos(uuid).count()
     }
 
     fn layout_rows(&mut self) {
@@ -597,6 +643,7 @@ impl App {
         self.items()
             .filter(|i| i.status == Status::Open && i.kind != Kind::Heading)
             .count()
+            + self.hidden
     }
 
     pub fn cursor_row(&self) -> usize {
@@ -825,6 +872,14 @@ impl App {
     }
 
     fn act(&mut self, action: Action) {
+        let changes = self.undos.len();
+        self.perform(action);
+        if self.undos.len() > changes && action != Action::Repeat {
+            self.last = Some(Repeat::Do(action));
+        }
+    }
+
+    fn perform(&mut self, action: Action) {
         if self.selection().is_some() && action.changes_one() {
             let text = "With several selected you can only move them (esc ends it)";
             return self.notify(Level::Warning, text);
@@ -871,6 +926,8 @@ impl App {
                     self.change(&item, Change::Trash, message);
                 }
             }
+            Action::Undo => self.undo(),
+            Action::Repeat => self.repeat(),
             Action::LogCompleted => self.popup = Some(Popup::Confirm(Confirm::LogCompleted)),
             Action::Duplicate => {
                 if let Some(item) = self.editable() {
@@ -968,8 +1025,51 @@ impl App {
             .map(|(n, _)| n)
     }
 
-    /// Fold or unfold the current area, or the one the current project is in.
+    /// Fold or unfold the heading you are at, or else the area.
     fn toggle_fold(&mut self) {
+        match self.current_heading() {
+            Some(heading) if self.focus != Focus::Sidebar => self.toggle_heading(heading),
+            _ => self.toggle_area(),
+        }
+    }
+
+    /// The heading under the cursor, or the one the selected to-do is under.
+    fn current_heading(&self) -> Option<String> {
+        let (Key::Project(_), Some(item)) = (&self.current, self.selected()) else {
+            return None;
+        };
+        match item.kind {
+            Kind::Heading => Some(item.uuid.clone()),
+            _ => item.heading.as_ref().map(|h| h.uuid.clone()),
+        }
+    }
+
+    fn toggle_heading(&mut self, heading: String) {
+        if !self.unfold(&heading) {
+            if self.heading_count(&heading) == 0 {
+                return self.notify(Level::Warning, "This heading is empty");
+            }
+            self.folded.insert(heading.clone());
+            self.folds_changed = true;
+        }
+        self.anchor = None;
+        self.load_items(true);
+        // The to-do you were on may be hidden now, so go to its heading.
+        if self.folded.contains(&heading) {
+            let position = self.items().position(|i| i.uuid == heading);
+            self.set_cursor(position.unwrap_or(0));
+        }
+    }
+
+    /// True if it was folded.
+    fn unfold(&mut self, uuid: &str) -> bool {
+        let folded = self.folded.remove(uuid);
+        self.folds_changed |= folded;
+        folded
+    }
+
+    /// Fold or unfold the current area, or the one the current project is in.
+    fn toggle_area(&mut self) {
         let area = match &self.current {
             Key::Area(uuid) => Some(uuid.clone()),
             _ => self
@@ -1076,6 +1176,9 @@ impl App {
         if !self.has_source(&key) {
             return self.notify(Level::Warning, "No parent list to show");
         }
+        if let Some(heading) = &item.heading {
+            self.unfold(&heading.uuid);
+        }
         self.select_source(key, true);
         let position = self.items().position(|i| i.uuid == item.uuid);
         self.set_cursor(position.unwrap_or(0));
@@ -1170,6 +1273,15 @@ impl App {
             Err(e) => return self.notify(Level::Error, e),
         };
         self.outbox.push(write);
+        let step = match &change {
+            Change::Duplicate => self.removal(item.kind, &item.title),
+            _ => Step::Restore {
+                item: Box::new(item.clone()),
+                place: self.place(item, &change),
+                change: change.clone(),
+            },
+        };
+        self.remember(&message, step);
         self.notify(Level::Info, message);
         let mut changed = item.clone();
         edits::apply(&self.base, &mut changed, &change);
@@ -1180,6 +1292,211 @@ impl App {
         }
         self.edits.change(&item.uuid, change, Instant::now());
         self.rebuild();
+    }
+
+    fn repeat(&mut self) {
+        match self.last.clone() {
+            None => self.notify(Level::Info, "Nothing to repeat"),
+            Some(Repeat::Do(action)) => self.act(action),
+            Some(Repeat::Answer(action, text)) => {
+                // Asks about the item that is selected now.
+                self.act(action);
+                if let Some(prompt) = self.prompt.take() {
+                    self.answer(prompt.ask, text);
+                }
+            }
+            Some(Repeat::MoveTo { uuid, name }) => {
+                if let Some(items) = self.movable() {
+                    self.move_to(&items, uuid, name);
+                }
+            }
+        }
+    }
+
+    // -- undo ---------------------------------------------------------------------
+
+    fn remember(&mut self, label: &str, step: Step) {
+        self.undos.push(Undo {
+            label: label.into(),
+            steps: vec![step],
+        });
+    }
+
+    /// How to remove what is about to be added.
+    fn removal(&self, kind: Kind, title: &str) -> Step {
+        let same = |i: &&Item| i.kind == kind && i.title == title;
+        Step::Remove {
+            kind,
+            title: title.into(),
+            known: self
+                .snapshot
+                .items
+                .iter()
+                .filter(same)
+                .map(|i| i.uuid.clone())
+                .collect(),
+        }
+    }
+
+    /// How to put an item back where it is now in this list, if the change can
+    /// make it lose its place.
+    fn place(&self, item: &Item, change: &Change) -> Option<Order> {
+        if !matches!(change, Change::When(_) | Change::MoveTo(_) | Change::Trash) {
+            return None;
+        }
+        let list = self.current.sortable()?;
+        let group = self
+            .groups
+            .iter()
+            .find(|g| g.items.iter().any(|i| i.uuid == item.uuid))?;
+        let link = |link: &Option<Link>| link.as_ref().map(|l| l.uuid.clone());
+        let beside = |i: &&Item| {
+            i.kind == item.kind
+                // Things keeps what is for later apart.
+                && i.start == item.start
+                && i.status == Status::Open
+                && !edits::is_new(&i.uuid)
+                && i.project_uuid() == item.project_uuid()
+                && link(&i.area) == link(&item.area)
+                && link(&i.heading) == link(&item.heading)
+        };
+        let order: Vec<&Item> = group.items.iter().filter(beside).collect();
+        let at = order.iter().position(|i| i.uuid == item.uuid)?;
+        let (before, neighbour) = match at.checked_sub(1) {
+            Some(above) => (false, order[above]),
+            None => (true, *order.get(1)?),
+        };
+        Some(Order {
+            write: Write::Reorder {
+                items: vec![writes::entry(item)],
+                before,
+                neighbour: writes::entry(neighbour),
+                list,
+            },
+            today: self.current == Key::Builtin(Builtin::Today),
+            uuids: order.iter().map(|i| i.uuid.clone()).collect(),
+        })
+    }
+
+    fn undo(&mut self) {
+        let Some(undo) = self.undos.pop() else {
+            return self.notify(Level::Info, "Nothing to undo");
+        };
+        let mut back_to = None;
+        for step in undo.steps.iter().rev() {
+            match self.take_back(step) {
+                Some(uuid) => back_to = Some(uuid),
+                None => {
+                    self.undos.push(undo);
+                    let text = "Things is still saving this, try again";
+                    return self.notify(Level::Warning, text);
+                }
+            }
+        }
+        self.anchor = None;
+        self.rebuild();
+        let position = self.items().position(|i| Some(&i.uuid) == back_to.as_ref());
+        if let Some(position) = position {
+            self.set_cursor(position);
+        }
+        self.notify(Level::Info, format!("Undone: {}", undo.label));
+    }
+
+    /// Returns the ID of the item it was about, or `None` if Things hasn't
+    /// told us yet what to remove.
+    fn take_back(&mut self, step: &Step) -> Option<String> {
+        let now = Instant::now();
+        match step {
+            Step::Restore {
+                item,
+                change,
+                place,
+            } => {
+                self.outbox.extend(undo::restore(item, change));
+                self.lingering.remove(&item.uuid);
+                self.edits.restore(item, now);
+                if let Some(place) = place {
+                    self.put_back(place);
+                }
+                Some(item.uuid.clone())
+            }
+            Step::Reorder(order) => {
+                self.put_back(order);
+                match &order.write {
+                    Write::Reorder { items, .. } => items.first().map(|(_, uuid)| uuid.clone()),
+                    _ => None,
+                }
+            }
+            Step::Carry {
+                block,
+                heading,
+                project,
+                step,
+            } => {
+                self.carry(block, heading, project, *step);
+                block.first().map(|i| i.uuid.clone())
+            }
+            Step::Remove { kind, title, known } => {
+                let added = self
+                    .snapshot
+                    .items
+                    .iter()
+                    .filter(|i| i.kind == *kind && i.title == *title && !i.trashed)
+                    .filter(|i| !edits::is_new(&i.uuid) && !known.contains(&i.uuid))
+                    .max_by_key(|i| i.created)?
+                    .uuid
+                    .clone();
+                self.outbox.push(match kind {
+                    Kind::Heading => Write::DeleteHeading(added.clone()),
+                    _ => Write::Trash(*kind, added.clone()),
+                });
+                self.edits.change(&added, Change::Trash, now);
+                Some(added)
+            }
+            Step::Heading {
+                title,
+                project,
+                todos,
+                above,
+            } => {
+                self.outbox.push(Write::RestoreHeading {
+                    title: title.clone(),
+                    project: project.clone(),
+                    todos: todos.clone(),
+                });
+                if !above.is_empty() {
+                    self.outbox.push(Write::ToTop {
+                        headings: above.clone(),
+                        project: project.clone(),
+                    });
+                }
+                // It gets a new ID, so wait for the database to show it.
+                for (_, uuid) in todos {
+                    self.edits.forget(uuid);
+                }
+                Some(String::new())
+            }
+        }
+    }
+
+    fn put_back(&mut self, order: &Order) {
+        self.outbox.push(order.write.clone());
+        self.edits
+            .reorder(order.today, order.uuids.clone(), Instant::now());
+    }
+
+    /// Remember how to reverse a move past a neighbour.
+    fn remember_order(&mut self, write: &Write, today: bool, uuids: Vec<String>) {
+        let mut write = write.clone();
+        if let Write::Reorder { before, .. } = &mut write {
+            *before = !*before;
+        }
+        let order = Order {
+            write,
+            today,
+            uuids,
+        };
+        self.remember("Moved it", Step::Reorder(order));
     }
 
     fn complete(&mut self) {
@@ -1265,12 +1582,14 @@ impl App {
             neighbour: writes::entry(neighbour),
             list,
         };
+        let before = order.iter().map(|i| i.uuid.clone()).collect();
         if step < 0 {
             order[start - 1..end].rotate_left(1);
         } else {
             order[start..=end].rotate_right(1);
         }
         let uuids = order.into_iter().map(|i| i.uuid.clone()).collect();
+        self.remember_order(&write, today, before);
         self.outbox.push(write);
         self.edits.reorder(today, uuids, Instant::now());
         self.rebuild();
@@ -1295,12 +1614,15 @@ impl App {
         else {
             return;
         };
-        self.outbox.push(Write::Reorder {
+        let write = Write::Reorder {
             items: vec![writes::entry(heading)],
             before: step < 0,
             neighbour: order[to].clone(),
             list: ListName::Project(project),
-        });
+        };
+        let before = order.iter().map(|(_, uuid)| uuid.clone()).collect();
+        self.remember_order(&write, false, before);
+        self.outbox.push(write);
         order.swap(from, to);
         let uuids = order.into_iter().map(|(_, uuid)| uuid).collect();
         self.edits.reorder(false, uuids, Instant::now());
@@ -1331,17 +1653,34 @@ impl App {
         let Some(heading) = headings.get(to) else {
             return;
         };
+        let back = Step::Carry {
+            block: block.to_vec(),
+            heading: block[0].heading.clone(),
+            project: project.clone(),
+            step: -step,
+        };
+        self.remember("Moved it", back);
+        self.carry(block, heading, &project, step);
+        self.rebuild();
+    }
+
+    /// Put to-dos at the near end of a heading, coming from above (1) or below (-1).
+    fn carry(&mut self, block: &[Item], heading: &Option<Link>, project: &str, step: i32) {
+        let uuid = |link: &Option<Link>| link.as_ref().map(|l| l.uuid.clone());
+        if let Some(heading) = heading {
+            self.unfold(&heading.uuid);
+        }
         let there: Vec<Item> = self
             .snapshot
-            .project_todos(&project)
+            .project_todos(project)
             .into_iter()
-            .filter(|i| uuid(&i.heading) == uuid(heading))
+            .filter(|i| uuid(&i.heading) == uuid(heading) && !edits::is_new(&i.uuid))
             .collect();
         let items: Vec<writes::Entry> = block.iter().map(writes::entry).collect();
         self.outbox.push(Write::Under {
             items: items.clone(),
             heading: uuid(heading),
-            project: project.clone(),
+            project: project.into(),
         });
         let next_to = if step > 0 {
             there.first()
@@ -1353,14 +1692,14 @@ impl App {
                 items,
                 before: step > 0,
                 neighbour: writes::entry(neighbour),
-                list: ListName::Project(project.clone()),
+                list: ListName::Project(project.into()),
             });
         }
         let now = Instant::now();
         for item in block {
             let change = Change::Under {
                 heading: heading.clone(),
-                project: project.clone(),
+                project: project.into(),
             };
             self.edits.change(&item.uuid, change, now);
         }
@@ -1372,7 +1711,6 @@ impl App {
             [ids(&there), ids(block)].concat()
         };
         self.edits.reorder(false, order, now);
-        self.rebuild();
     }
 
     /// Move the current project or area past its neighbour in the sidebar. A
@@ -1407,12 +1745,15 @@ impl App {
         else {
             return;
         };
-        self.outbox.push(Write::Reorder {
+        let write = Write::Reorder {
             items: vec![moving],
             before: step < 0,
             neighbour: order[to].clone(),
             list: area.map_or(ListName::Builtin("sidebar"), ListName::Area),
-        });
+        };
+        let before = order.iter().map(|(_, uuid)| uuid.clone()).collect();
+        self.remember_order(&write, false, before);
+        self.outbox.push(write);
         order.swap(from, to);
         let uuids = order.into_iter().map(|(_, uuid)| uuid).collect();
         self.edits.reorder(false, uuids, Instant::now());
@@ -1422,7 +1763,10 @@ impl App {
     fn confirmed(&mut self, confirm: Confirm) {
         match confirm {
             Confirm::LogCompleted => self.log_completed(),
-            Confirm::DeleteHeading { heading, .. } => self.delete_heading(&heading),
+            Confirm::DeleteHeading { heading, .. } => {
+                self.delete_heading(&heading);
+                self.last = Some(Repeat::Do(Action::Delete));
+            }
         }
     }
 
@@ -1431,7 +1775,7 @@ impl App {
         let Some(heading) = self.selected().cloned() else {
             return;
         };
-        match self.snapshot.heading_todos(&heading.uuid).count() {
+        match self.heading_count(&heading.uuid) {
             0 => self.delete_heading(&heading),
             todos => {
                 let confirm = Confirm::DeleteHeading {
@@ -1448,6 +1792,22 @@ impl App {
             return;
         };
         self.outbox.push(Write::DeleteHeading(heading.uuid.clone()));
+        let step = Step::Heading {
+            title: heading.title.clone(),
+            project: project.into(),
+            todos: self
+                .snapshot
+                .heading_todos(&heading.uuid)
+                .map(writes::entry)
+                .collect(),
+            above: self
+                .snapshot
+                .headings(project)
+                .take_while(|h| h.uuid != heading.uuid)
+                .map(writes::entry)
+                .collect(),
+        };
+        self.remember(&format!("Deleted heading '{}'", heading.title), step);
         // Things puts its to-dos at the end of the heading above, if there is one.
         let above = self
             .snapshot
@@ -1523,17 +1883,23 @@ impl App {
         self.change(item, Change::Deadline(day.to_string()), message);
     }
 
-    fn open_move(&mut self) {
-        if self.editable().is_none() {
-            return;
-        }
+    /// The to-dos to move to another list, unless there is something else among them.
+    fn movable(&mut self) -> Option<Vec<Item>> {
+        self.editable()?;
         let items = self.chosen();
-        if items.iter().any(|i| edits::is_new(&i.uuid)) {
-            return self.notify(Level::Warning, "Things is still saving this, try again");
-        }
-        if items.iter().any(|i| i.kind != Kind::Todo) {
-            return self.notify(Level::Warning, "Only to-dos can be moved this way");
-        }
+        let problem = if items.iter().any(|i| edits::is_new(&i.uuid)) {
+            "Things is still saving this, try again"
+        } else if items.iter().any(|i| i.kind != Kind::Todo) {
+            "Only to-dos can be moved this way"
+        } else {
+            return Some(items);
+        };
+        self.notify(Level::Warning, problem);
+        None
+    }
+
+    fn open_move(&mut self) {
+        let Some(items) = self.movable() else { return };
         let mut destinations: Vec<Destination> = self
             .snapshot
             .areas
@@ -1573,15 +1939,27 @@ impl App {
         };
         let items = picker.items.clone();
         self.popup = None;
+        self.move_to(&items, uuid, name);
+        self.apply_waiting();
+    }
+
+    fn move_to(&mut self, items: &[Item], uuid: String, name: String) {
         self.anchor = None;
         let message = match items.len() {
             1 => format!("Moved to {name}"),
             count => format!("Moved {count} to-dos to {name}"),
         };
-        for item in &items {
+        let first = self.undos.len();
+        for item in items {
             self.change(item, Change::MoveTo(uuid.clone()), message.clone());
         }
-        self.apply_waiting();
+        // Undo them together.
+        let steps = self.undos.drain(first..).flat_map(|u| u.steps).collect();
+        self.undos.push(Undo {
+            label: message,
+            steps,
+        });
+        self.last = Some(Repeat::MoveTo { uuid, name });
     }
 
     // -- questions ------------------------------------------------------------------
@@ -1613,11 +1991,7 @@ impl App {
 
     /// Where a new to-do goes: under the heading you are at, or else in the list.
     fn target(&self) -> Option<Target> {
-        let heading = self.selected().and_then(|i| match i.kind {
-            Kind::Heading => Some(i.uuid.clone()),
-            _ => i.heading.as_ref().map(|h| h.uuid.clone()),
-        });
-        match (&self.current, heading) {
+        match (&self.current, self.current_heading()) {
             (Key::Project(project), Some(heading)) => Some(Target::Heading {
                 heading,
                 project: project.clone(),
@@ -1671,9 +2045,28 @@ impl App {
         if text.is_empty() && !matches!(ask, Ask::Tags(_)) {
             return;
         }
+        let action = match ask {
+            Ask::When(_) => Some(Action::PickDate),
+            Ask::Deadline(_) => Some(Action::Deadline),
+            Ask::Tags(_) => Some(Action::Tags),
+            Ask::Jump => None,
+            // A name fits only one item, and `.` shouldn't do what came before it.
+            Ask::New | Ask::Rename(_) | Ask::NewHeading { .. } => {
+                self.last = None;
+                None
+            }
+        };
+        if let Some(action) = action {
+            self.last = Some(Repeat::Answer(action, text.clone()));
+        }
         match ask {
             Ask::New => {
                 if let Some(target) = self.target() {
+                    if let Target::Heading { heading, .. } = &target {
+                        self.unfold(heading);
+                    }
+                    let step = self.removal(Kind::Todo, &text);
+                    self.remember(&format!("Added '{text}'"), step);
                     self.outbox
                         .push(Write::Url(writes::add_todo(&text, &target)));
                     self.edits.add(&self.base, &text, &target, Instant::now());
@@ -1712,6 +2105,8 @@ impl App {
             }
             Ask::Jump => self.jump(&text),
             Ask::NewHeading { project } => {
+                let step = self.removal(Kind::Heading, &text);
+                self.remember(&format!("Added heading '{text}'"), step);
                 self.notify(Level::Info, format!("Added heading '{text}'"));
                 let title = text;
                 self.outbox.push(Write::Heading { title, project });

@@ -84,10 +84,10 @@ fn your_own_keys_show_up_on_screen() {
     assert!(footer.starts_with(" a New  i Rename"), "{footer}");
     assert!(footer.contains("s Schedule…  g Go to…"), "{footer}");
     press(&mut app, "z");
-    assert!(screen(&mut app, 110, 24)[22].contains("z …  z fold/unfold area"));
+    assert!(screen(&mut app, 110, 24)[22].contains("z …  z fold/unfold"));
     press(&mut app, "\x1bH");
     let lines = screen(&mut app, 100, 24);
-    assert!(line(&lines, "Fold / unfold area").contains("zz  Fold"));
+    assert!(line(&lines, "Fold heading / area").contains("zz  Fold"));
     assert!(line(&lines, "Done, again").contains("–  Done"));
 }
 
@@ -167,6 +167,7 @@ fn any_size_draws_in_every_state() {
         "/",
         "/a",
         "gplaunch\njdd",
+        "gplaunch\njf",
     ] {
         let mut app = app(&db);
         press(&mut app, keys);
@@ -263,4 +264,23 @@ fn quick_find_and_deleting_a_heading_say_what_they_do() {
     let lines = screen(&mut app, 110, 40);
     line(&lines, "Delete heading 'Prep'? Its to-do stays.");
     line(&lines, "y Yes   n No");
+}
+
+#[test]
+fn headings_show_how_many_to_dos_they_have() {
+    let db = Db::new();
+    db.run(
+        "INSERT INTO TMTask (uuid, title, type, project, \"index\") VALUES \
+         ('HEAD-LAST', 'Last', 2, 'PROJ-LAUNCH', 90)",
+        [],
+    );
+    let mut app = app(&db);
+    press(&mut app, "gplaunch\nj");
+    let lines = screen(&mut app, 110, 40);
+    assert!(!line(&lines, "Prep (1)").contains("▸"));
+    press(&mut app, "f");
+    let lines = screen(&mut app, 110, 40);
+    println!("{}", lines.join("\n"));
+    line(&lines, "▸ Prep (1)");
+    assert!(!line(&lines, "Last (0)").contains("▸"));
 }

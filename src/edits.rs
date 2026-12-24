@@ -30,6 +30,8 @@ struct Order {
 
 #[derive(Default)]
 pub struct Edits {
+    /// Items that are again what they were before a change.
+    restored: Vec<(Item, Instant)>,
     changes: Vec<(String, Change, Instant)>,
     added: Vec<(Item, Instant)>,
     orders: Vec<(Order, Instant)>,
@@ -64,7 +66,20 @@ impl Edits {
         self.orders.push((Order { today, uuids }, now + HOLD));
     }
 
+    /// Show an item as it was, without the changes made to it since.
+    pub fn restore(&mut self, item: &Item, now: Instant) {
+        self.forget(&item.uuid);
+        self.restored.push((item.clone(), now + HOLD));
+    }
+
+    /// Show an item as it is in the database.
+    pub fn forget(&mut self, uuid: &str) {
+        self.changes.retain(|(changed, _, _)| changed != uuid);
+        self.restored.retain(|(item, _)| item.uuid != uuid);
+    }
+
     pub fn clear(&mut self) {
+        self.restored.clear();
         self.orders.clear();
         self.changes.clear();
         self.added.clear();
@@ -78,6 +93,7 @@ impl Edits {
         now: Instant,
     ) -> (Arc<Snapshot>, HashMap<String, String>) {
         self.changes.retain(|(_, _, until)| *until > now);
+        self.restored.retain(|(_, until)| *until > now);
         self.orders.retain(|(_, until)| *until > now);
         let mut arrived = HashMap::new();
         let mut claimed = HashSet::new();
@@ -91,10 +107,19 @@ impl Edits {
             }
             real.is_none() && *until > now
         });
-        if self.changes.is_empty() && self.added.is_empty() && self.orders.is_empty() {
+        if self.changes.is_empty()
+            && self.restored.is_empty()
+            && self.added.is_empty()
+            && self.orders.is_empty()
+        {
             return (Arc::clone(base), arrived);
         }
         let mut shown = Snapshot::clone(base);
+        for (item, _) in &self.restored {
+            if let Some(shown) = shown.get_mut(&item.uuid) {
+                *shown = item.clone();
+            }
+        }
         for (uuid, change, _) in &self.changes {
             if let Some(item) = shown.get_mut(uuid) {
                 apply(base, item, change);

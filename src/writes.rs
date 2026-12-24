@@ -46,6 +46,62 @@ pub enum Write {
     },
     /// Delete a heading for good; its to-dos go to the heading above.
     DeleteHeading(String),
+    /// Bring a deleted heading back to the top of its project, with its to-dos.
+    RestoreHeading {
+        title: String,
+        project: String,
+        todos: Vec<Entry>,
+    },
+    /// Put headings above the others in their project.
+    ToTop {
+        headings: Vec<Entry>,
+        project: String,
+    },
+    /// Set an item back to what it was.
+    Restore {
+        item: Entry,
+        attributes: Vec<(&'static str, Value)>,
+    },
+    ToInbox(String),
+}
+
+/// A value for the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Value {
+    Text(String),
+    Texts(Vec<String>),
+    Yes(bool),
+}
+
+impl From<String> for Value {
+    fn from(text: String) -> Self {
+        Value::Text(text)
+    }
+}
+
+impl From<Vec<String>> for Value {
+    fn from(texts: Vec<String>) -> Self {
+        Value::Texts(texts)
+    }
+}
+
+impl From<bool> for Value {
+    fn from(yes: bool) -> Self {
+        Value::Yes(yes)
+    }
+}
+
+impl Value {
+    fn json(&self) -> String {
+        match self {
+            Value::Text(text) => json(text),
+            Value::Texts(texts) => {
+                let texts: Vec<String> = texts.iter().map(|t| json(t)).collect();
+                format!("[{}]", texts.join(","))
+            }
+            Value::Yes(yes) => yes.to_string(),
+        }
+    }
 }
 
 /// A list as the server calls it.
@@ -86,6 +142,23 @@ impl Sender for SystemSender {
                 server::call("CreateOrUpdateItems", &new_heading(title, project))
             }
             Write::DeleteHeading(uuid) => server::call("DeleteItems", &delete_heading(uuid)),
+            Write::RestoreHeading {
+                title,
+                project,
+                todos,
+            } => server::call(
+                "CreateOrUpdateItems",
+                &restore_heading(title, project, todos),
+            ),
+            Write::ToTop { headings, project } => {
+                server::call("ReorderItems", &to_top(headings, project))
+            }
+            Write::Restore { item, attributes } => {
+                server::call("CreateOrUpdateItems", &restore(item, attributes))
+            }
+            Write::ToInbox(uuid) => {
+                Self::script("move to do id (item 1 of argv) to list \"Inbox\"", &[uuid])
+            }
             Write::LogCompleted => Self::script("log completed now", &[]),
         }
     }
@@ -140,6 +213,44 @@ pub fn new_heading(title: &str, project: &str) -> String {
 /// The arguments of `DeleteItems` for a heading.
 pub fn delete_heading(uuid: &str) -> String {
     format!(r#"{{"items":[{{"type":"heading","id":"{uuid}"}}]}}"#)
+}
+
+/// The arguments of `CreateOrUpdateItems` to set an item back.
+pub fn restore((kind, id): &Entry, attributes: &[(&str, Value)]) -> String {
+    let attributes: Vec<String> = attributes
+        .iter()
+        .map(|(name, value)| format!(r#""{name}":{}"#, value.json()))
+        .collect();
+    let attributes = attributes.join(",");
+    format!(
+        r#"{{"items":[{{"type":"{kind}","id":"{id}","operation":"update","attributes":{{{attributes}}}}}]}}"#
+    )
+}
+
+/// The arguments of `CreateOrUpdateItems` for a heading with to-dos that
+/// already exist. `again` stands for its ID, which Things makes up.
+pub fn restore_heading(title: &str, project: &str, todos: &[Entry]) -> String {
+    let heading = format!(
+        r#"{{"type":"heading","id":"again","attributes":{{"title":{},"list-id":"{project}"}}}}"#,
+        json(title)
+    );
+    let todos = todos.iter().map(|(kind, id)| {
+        format!(
+            r#"{{"type":"{kind}","id":"{id}","operation":"update","attributes":{{"heading-id":"again"}}}}"#
+        )
+    });
+    let items: Vec<String> = std::iter::once(heading).chain(todos).collect();
+    format!(r#"{{"items":[{}]}}"#, items.join(","))
+}
+
+/// The arguments of `ReorderItems` to put headings on top.
+pub fn to_top(headings: &[Entry], project: &str) -> String {
+    let one = |(kind, id): &Entry| format!(r#"{{"type":"{kind}","id":"{id}"}}"#);
+    let headings: Vec<String> = headings.iter().map(one).collect();
+    format!(
+        r#"{{"items":[{}],"position":"top","list":{{"type":"project","id":"{project}"}}}}"#,
+        headings.join(",")
+    )
 }
 
 /// The arguments of `CreateOrUpdateItems` to put to-dos under a heading.

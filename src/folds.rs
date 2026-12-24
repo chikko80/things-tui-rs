@@ -1,4 +1,4 @@
-//! Remembers which areas are folded: one area ID per line in a small file.
+//! Remembers which areas and headings are folded: one ID per line in a small file.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

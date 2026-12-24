@@ -126,7 +126,7 @@ fn one_key_changes() {
         ("ss", "when=someday"),
         ("}", next_week.as_str()),
         ("[", "when=today"),
-        (".", in_three.as_str()), // it was due in two days
+        (">", in_three.as_str()), // it was due in two days
     ] {
         let mut app = app(&db);
         press(&mut app, keys);
@@ -236,7 +236,7 @@ fn move_filters_picks_and_cancels() {
 #[test]
 fn repeats_cant_be_completed_or_rescheduled() {
     let db = Db::new();
-    for keys in ["gu ", "guX", "gust", "gu]", "gu.", "gudd"] {
+    for keys in ["gu ", "guX", "gust", "gu]", "gu>", "gudd"] {
         let mut app = app(&db);
         press(&mut app, keys);
         assert_eq!(selected(&app), "BINS");
@@ -1115,4 +1115,238 @@ fn dd_deletes_an_empty_heading_right_away() {
     assert!(app.popup.is_none());
     assert_eq!(app.outbox, [Write::DeleteHeading("HEAD-PREP".into())]);
     assert_eq!(shown(&app), ["BRIEF"]);
+}
+
+#[test]
+fn f_folds_the_heading_you_are_at() {
+    let db = Db::new();
+    db.run(
+        "INSERT INTO TMTask (uuid, title, type, project, \"index\") VALUES \
+         ('HEAD-LAST', 'Last', 2, 'PROJ-LAUNCH', 90)",
+        [],
+    );
+    let folded = ["BRIEF", "HEAD-PREP", "HEAD-LAST"];
+    let open = ["BRIEF", "HEAD-PREP", "VENUE", "HEAD-LAST"];
+    let mut app = app(&db);
+    press(&mut app, "gplaunch\njjf"); // on the to-do under it
+    assert_eq!(shown(&app), folded);
+    assert_eq!(selected(&app), "HEAD-PREP");
+    assert!(app.folds_changed && app.outbox.is_empty());
+    assert_eq!(app.open_count(), 2, "hidden to-dos still count");
+    app.set_snapshot(db.load());
+    press(&mut app, "gtgplaunch\n");
+    assert_eq!(shown(&app), folded, "it stays folded");
+    press(&mut app, "jf");
+    assert_eq!(shown(&app), open);
+    press(&mut app, "Gf");
+    assert_eq!(app.toast.as_ref().unwrap().level, Level::Warning);
+    assert!(app.folded.is_empty(), "nothing to fold in an empty one");
+
+    // It unfolds when you go to, add or move something in it.
+    press(&mut app, "kf/venue\n");
+    assert_eq!((shown(&app), selected(&app)), (open.to_vec(), "VENUE"));
+    press(&mut app, "fk~j");
+    assert_eq!(selected(&app), "BRIEF");
+    assert_eq!(shown(&app)[..3], ["HEAD-PREP", "BRIEF", "VENUE"]);
+    press(&mut app, "foTea\n");
+    assert_eq!(app.items().count(), 5);
+
+    // From the sidebar it is still the area.
+    press(&mut app, "hf");
+    assert_eq!(app.current, Key::Area("AREA-WORK".into()));
+}
+
+#[test]
+fn a_folded_heading_still_moves_with_its_to_dos() {
+    let db = Db::new();
+    db.run(
+        "INSERT INTO TMTask (uuid, title, type, project, \"index\") VALUES \
+         ('HEAD-LAST', 'Last', 2, 'PROJ-LAUNCH', 90)",
+        [],
+    );
+    let mut app = app(&db);
+    press(&mut app, "gplaunch\njf~jdd");
+    assert!(app.popup.is_some(), "it isn't empty, so dd asks");
+    press(&mut app, "nf");
+    assert_eq!(shown(&app), ["BRIEF", "HEAD-LAST", "HEAD-PREP", "VENUE"]);
+}
+
+fn restored(app: &App) -> String {
+    match &app.outbox[..] {
+        [_, Write::Restore { item, attributes }, ..] => writes::restore(item, attributes),
+        other => panic!("not restored: {other:?}"),
+    }
+}
+
+#[test]
+fn u_undoes_each_kind_of_change() {
+    let db = Db::new();
+    let date = |n| day(n).to_string();
+    for (keys, attribute) in [
+        (" ", r#""completed":false"#.to_string()),
+        ("X", r#""canceled":false"#.into()),
+        ("i!\n", r#""title":"Write brief""#.into()),
+        ("dd", r#""trashed":false"#.into()),
+        ("D^u+9\n", format!(r#""deadline":"{}""#, date(2))),
+        ("sa", format!(r#""when":"{}""#, date(0))),
+        ("tx\n", r#""tags":[]"#.into()),
+        ("mhome\n", r#""list-id":"PROJ-LAUNCH""#.into()),
+    ] {
+        let mut app = app(&db);
+        let before = format!("{:?}", app.groups);
+        press(&mut app, keys);
+        assert_ne!(format!("{:?}", app.groups), before, "{keys}");
+        press(&mut app, "u");
+        let expected = format!(
+            r#"{{"items":[{{"type":"to-do","id":"BRIEF","operation":"update","attributes":{{{attribute}}}}}]}}"#
+        );
+        assert_eq!(restored(&app), expected);
+        assert_eq!(selected(&app), "BRIEF", "{keys}");
+        assert_eq!(app.items().next().unwrap().title, "Write brief");
+        assert_eq!(shown(&app), ["BRIEF", "VENUE", "MILK", "MUM"], "{keys}");
+        let sent = app.outbox.len();
+        press(&mut app, "u");
+        assert_eq!(app.outbox.len(), sent, "nothing is left to undo");
+    }
+}
+
+#[test]
+fn undo_remembers_reminders_headings_and_the_inbox() {
+    let db = Db::new();
+    db.run(
+        "UPDATE TMTask SET reminderTime = ? WHERE uuid = 'MUM'",
+        [(18 << 26) | (30 << 20)],
+    );
+    let mut app = app(&db);
+    press(&mut app, "Gssu");
+    assert!(restored(&app).contains(r#""when":"evening@18:30""#));
+    app.outbox.clear();
+    press(&mut app, "ggjmhome\nu"); // filed under a heading
+    assert!(restored(&app).contains(r#""heading-id":"HEAD-PREP""#));
+    app.outbox.clear();
+    press(&mut app, "gistu");
+    assert_eq!(app.outbox[1], Write::ToInbox("INBOX".into()));
+    assert_eq!(shown(&app), ["INBOX"]);
+}
+
+#[test]
+fn u_takes_back_moves_one_by_one() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "~j~juu");
+    assert_eq!(shown(&app), ["BRIEF", "VENUE", "MILK", "MUM"]);
+    let sent = moved(&app);
+    let list = || ListName::Builtin("today");
+    assert_eq!(sent[2], ("BRIEF".into(), true, "MILK".into(), list()));
+    assert_eq!(sent[3], ("BRIEF".into(), true, "VENUE".into(), list()));
+
+    app.outbox.clear();
+    press(&mut app, "gplaunch\n~j"); // under the heading, and back
+    assert_eq!(shown(&app), ["HEAD-PREP", "BRIEF", "VENUE"]);
+    press(&mut app, "u");
+    assert_eq!(shown(&app), ["BRIEF", "HEAD-PREP", "VENUE"]);
+    assert!(matches!(&app.outbox[2], Write::Under { heading: None, .. }));
+}
+
+#[test]
+fn undoing_a_move_of_several_restores_all_of_them() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "Vjmhome\n");
+    app.outbox.clear();
+    press(&mut app, "u");
+    let count = |app: &App| {
+        let restore = |w: &&Write| matches!(w, Write::Restore { .. });
+        app.outbox.iter().filter(restore).count()
+    };
+    assert_eq!(count(&app), 2);
+    assert_eq!(selected(&app), "BRIEF");
+    press(&mut app, "u");
+    assert_eq!(count(&app), 2, "it was one change");
+}
+
+#[test]
+fn undoing_a_new_to_do_waits_for_its_id() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "oBuy milk\n"); // there is one with this name already
+    app.outbox.clear();
+    press(&mut app, "u");
+    assert!(app.outbox.is_empty());
+    assert_eq!(app.toast.as_ref().unwrap().level, Level::Warning);
+    db.run(
+        "INSERT INTO TMTask (uuid, title, startDate, creationDate) VALUES ('NEW', 'Buy milk', ?, ?)",
+        [packed(0) as f64, common::hours_ago(0) + 1.0],
+    );
+    app.set_snapshot(db.load());
+    press(&mut app, "u");
+    assert_eq!(app.outbox, [Write::Trash(Kind::Todo, "NEW".into())]);
+    assert!(!shown(&app).contains(&"NEW") && shown(&app).contains(&"MILK"));
+}
+
+#[test]
+fn undo_brings_back_a_heading_with_its_to_dos() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "gplaunch\njddyu");
+    let Write::RestoreHeading {
+        title,
+        project,
+        todos,
+    } = &app.outbox[1]
+    else {
+        panic!("{:?}", app.outbox);
+    };
+    assert_eq!(app.outbox.len(), 2, "no heading was above it");
+    assert_eq!(
+        writes::restore_heading(title, project, todos),
+        concat!(
+            r#"{"items":[{"type":"heading","id":"again","attributes":{"title":"Prep","list-id":"PROJ-LAUNCH"}},"#,
+            r#"{"type":"to-do","id":"VENUE","operation":"update","attributes":{"heading-id":"again"}}]}"#
+        )
+    );
+    assert_eq!(
+        writes::to_top(&[("heading", "H1".into())], "P1"),
+        r#"{"items":[{"type":"heading","id":"H1"}],"position":"top","list":{"type":"project","id":"P1"}}"#
+    );
+}
+
+#[test]
+fn dot_repeats_the_last_change_on_the_current_item() {
+    let db = Db::new();
+    let trash = |uuid: &str| Write::Trash(Kind::Todo, uuid.into());
+    let mut app = app(&db);
+    press(&mut app, ".");
+    assert!(app.outbox.is_empty(), "nothing to repeat yet");
+    press(&mut app, "ddj."); // moving around doesn't count
+    assert_eq!(app.outbox, [trash("BRIEF"), trash("MILK")]);
+    press(&mut app, "uu");
+    assert_eq!(shown(&app), ["BRIEF", "VENUE", "MILK", "MUM"]);
+
+    for (keys, change) in [
+        ("sd2030-01-02\nj.", "when=2030-01-02"),
+        ("txx\nj.", "tags=xx"),
+        ("mhome\nj.", "list-id=AREA-HOME"),
+        ("ssj.", "when=someday"),
+        (" j.", "completed=true"),
+    ] {
+        let mut app = common::app(&db);
+        press(&mut app, keys);
+        assert_eq!(app.outbox.len(), 2, "{keys}");
+        assert!(app.prompt.is_none() && app.popup.is_none());
+        for write in &app.outbox {
+            assert!(url(write).contains(change), "{}", url(write));
+        }
+        assert!(!url(&app.outbox[1]).contains("BRIEF"));
+    }
+}
+
+#[test]
+fn dot_doesnt_repeat_what_came_before_a_new_name() {
+    let db = Db::new();
+    for keys in ["ddi!\n.", "ddoTea\n."] {
+        let mut app = app(&db);
+        press(&mut app, keys);
+        assert_eq!(app.outbox.len(), 2, "{keys}");
+    }
 }
