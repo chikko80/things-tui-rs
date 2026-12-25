@@ -17,7 +17,7 @@ use crate::edits::{self, Edits};
 use crate::finder::{self, Finder, Found};
 use crate::groups::{self, Group};
 use crate::keys::{Action, Keymap, Match, Press};
-use crate::model::{Item, Kind, Link, Snapshot, Status, today};
+use crate::model::{Item, Kind, Link, Snapshot, Start, Status, today};
 use crate::style;
 use crate::undo::{self, Order, Step, Undo};
 use crate::writes::{self, Change, ListName, Target, Write};
@@ -338,6 +338,8 @@ pub struct App {
     undos: Vec<Undo>,
     /// What `.` does again.
     last: Option<Repeat>,
+    /// The to-do deleted last, which `p` pastes.
+    cut: Option<Item>,
     /// Items completed or canceled here stay in place until you leave the list.
     lingering: HashMap<String, Item>,
     /// A snapshot that arrived while a prompt or pop-up was open.
@@ -379,6 +381,7 @@ impl App {
             history: Vec::new(),
             undos: Vec::new(),
             last: None,
+            cut: None,
             lingering: HashMap::new(),
             waiting: None,
         };
@@ -926,6 +929,7 @@ impl App {
                     self.change(&item, Change::Trash, message);
                 }
             }
+            Action::Paste(side) => self.paste_item(side),
             Action::Undo => self.undo(),
             Action::Repeat => self.repeat(),
             Action::LogCompleted => self.popup = Some(Popup::Confirm(Confirm::LogCompleted)),
@@ -1273,6 +1277,9 @@ impl App {
             Err(e) => return self.notify(Level::Error, e),
         };
         self.outbox.push(write);
+        if change == Change::Trash {
+            self.cut = Some(item.clone()).filter(|i| i.kind == Kind::Todo);
+        }
         let step = match &change {
             Change::Duplicate => self.removal(item.kind, &item.title),
             _ => Step::Restore {
@@ -1313,6 +1320,145 @@ impl App {
         }
     }
 
+    // -- pasting --------------------------------------------------------------------
+
+    /// Take the to-do deleted last out of the Trash and put it at the cursor.
+    fn paste_item(&mut self, side: i32) {
+        let Some(cut) = self.cut.clone() else {
+            return self.notify(Level::Info, "Nothing to paste: delete a to-do first");
+        };
+        let Some((item, change)) = self.at_cursor(&cut) else {
+            return self.notify(Level::Warning, "Can't paste into this list");
+        };
+        let order = self.beside_cursor(&item, side);
+        if let Some(heading) = &item.heading {
+            self.unfold(&heading.uuid);
+        }
+        self.cut = None;
+        self.anchor = None;
+        for change in std::iter::once(&Change::Trash).chain(&change) {
+            self.outbox.extend(undo::restore(&item, change));
+        }
+        self.edits.restore(&item, Instant::now());
+        if let Some(order) = &order {
+            self.put_back(order);
+        }
+        self.rebuild();
+        let position = self.items().position(|i| i.uuid == item.uuid);
+        self.set_cursor(position.unwrap_or(self.cursor));
+        let message = format!("Pasted '{}'", item.title);
+        self.remember(&message, Step::Unpaste(Box::new(cut)));
+        self.notify(Level::Info, message);
+    }
+
+    /// The to-do as it will be in the current list, and what changes for that.
+    fn at_cursor(&self, cut: &Item) -> Option<(Item, Option<Change>)> {
+        let selected = self.selected();
+        let when = |when: &str| Some(Change::When(when.into()));
+        let change = match &self.current {
+            Key::Project(project) => Some(Change::Under {
+                heading: self
+                    .current_heading()
+                    .and_then(|uuid| self.snapshot.link(&uuid)),
+                project: project.clone(),
+            }),
+            Key::Area(area) => Some(Change::MoveTo(area.clone())),
+            Key::Builtin(list) => match list {
+                Builtin::Inbox if cut.start == Start::Inbox => None,
+                // `undo::restore` sends what starts in the Inbox there.
+                Builtin::Inbox => when("inbox"),
+                Builtin::Today => {
+                    let evening = selected.is_some_and(|i| i.evening);
+                    let there = cut.start_date.is_some_and(|d| d <= today());
+                    match there && cut.evening == evening {
+                        true => None,
+                        false if evening => when("evening"),
+                        false => when("today"),
+                    }
+                }
+                Builtin::Upcoming => when(&selected?.start_date?.to_string()),
+                Builtin::Anytime if cut.start == Start::Anytime => None,
+                Builtin::Anytime => when("anytime"),
+                Builtin::Someday if cut.start == Start::Someday && cut.start_date.is_none() => None,
+                Builtin::Someday => when("someday"),
+                Builtin::Logbook | Builtin::Trash => return None,
+            },
+            Key::Search(_) | Key::LogCompleted => return None,
+        };
+        let mut item = cut.clone();
+        if self.current == Key::Builtin(Builtin::Inbox) {
+            item.start = Start::Inbox;
+            item.start_date = None;
+            item.evening = false;
+            (item.area, item.project, item.heading) = (None, None, None);
+            item.heading_project = None;
+        } else if let Some(change) = &change {
+            edits::apply(&self.base, &mut item, change);
+            if matches!(change, Change::Under { .. }) {
+                item.area = None;
+                if item.start == Start::Inbox {
+                    item.start = Start::Anytime;
+                }
+            }
+        }
+        Some((item, change))
+    }
+
+    /// Whether Things lets two items be next to each other in the current list.
+    fn neighbours(&self, item: &Item, other: &Item) -> bool {
+        let link = |link: &Option<Link>| link.as_ref().map(|l| l.uuid.clone());
+        let parent = |i: &Item| (i.project_uuid().map(String::from), link(&i.area));
+        let same_parent = || parent(item) == parent(other);
+        let together = if self.current == Key::Builtin(Builtin::Today) {
+            item.evening == other.evening && (!self.snapshot.settings.group_today || same_parent())
+        } else {
+            // What is for later is kept apart.
+            item.start == other.start
+                && same_parent()
+                && link(&item.heading) == link(&other.heading)
+        };
+        together
+            && item.kind == other.kind
+            && other.status == Status::Open
+            && !edits::is_new(&other.uuid)
+    }
+
+    /// How to put a pasted to-do next to the selected one, if Things lets them
+    /// be neighbours. On a heading, it goes to the top of what is under it.
+    fn beside_cursor(&self, item: &Item, side: i32) -> Option<Order> {
+        let list = self.current.sortable()?;
+        let today = self.current == Key::Builtin(Builtin::Today);
+        let selected = self.selected()?;
+        let fits = |i: &&Item| self.neighbours(item, i);
+        // Also what a folded heading hides.
+        let mut order: Vec<Item> = match (&self.current, selected.kind) {
+            (Key::Project(_), Kind::Heading) => {
+                let under = self.snapshot.heading_todos(&selected.uuid);
+                under.filter(fits).cloned().collect()
+            }
+            _ => self.items().filter(fits).cloned().collect(),
+        };
+        let (at, before) = match selected.kind {
+            Kind::Heading if !order.is_empty() => (0, true),
+            _ => {
+                let at = order.iter().position(|i| i.uuid == selected.uuid)?;
+                (at, side < 0)
+            }
+        };
+        let write = Write::Reorder {
+            items: vec![writes::entry(item)],
+            before,
+            neighbour: writes::entry(&order[at]),
+            list,
+        };
+        order.insert(if before { at } else { at + 1 }, item.clone());
+        Some(Order {
+            write,
+            today,
+            uuids: order.into_iter().map(|i| i.uuid).collect(),
+        })
+    }
+
     // -- undo ---------------------------------------------------------------------
 
     fn remember(&mut self, label: &str, step: Step) {
@@ -1349,17 +1495,7 @@ impl App {
             .groups
             .iter()
             .find(|g| g.items.iter().any(|i| i.uuid == item.uuid))?;
-        let link = |link: &Option<Link>| link.as_ref().map(|l| l.uuid.clone());
-        let beside = |i: &&Item| {
-            i.kind == item.kind
-                // Things keeps what is for later apart.
-                && i.start == item.start
-                && i.status == Status::Open
-                && !edits::is_new(&i.uuid)
-                && i.project_uuid() == item.project_uuid()
-                && link(&i.area) == link(&item.area)
-                && link(&i.heading) == link(&item.heading)
-        };
+        let beside = |i: &&Item| self.neighbours(item, i);
         let order: Vec<&Item> = group.items.iter().filter(beside).collect();
         let at = order.iter().position(|i| i.uuid == item.uuid)?;
         let (before, neighbour) = match at.checked_sub(1) {
@@ -1412,12 +1548,28 @@ impl App {
                 change,
                 place,
             } => {
+                if *change == Change::Trash {
+                    self.cut = None;
+                }
                 self.outbox.extend(undo::restore(item, change));
                 self.lingering.remove(&item.uuid);
                 self.edits.restore(item, now);
                 if let Some(place) = place {
                     self.put_back(place);
                 }
+                Some(item.uuid.clone())
+            }
+            Step::Unpaste(item) => {
+                let list = Change::MoveTo(String::new());
+                self.outbox.extend(undo::restore(item, &list));
+                if item.start != Start::Inbox {
+                    let when = Change::When(String::new());
+                    self.outbox.extend(undo::restore(item, &when));
+                }
+                self.outbox.push(Write::Trash(item.kind, item.uuid.clone()));
+                self.edits.restore(item, now);
+                self.edits.change(&item.uuid, Change::Trash, now);
+                self.cut = Some(Item::clone(item));
                 Some(item.uuid.clone())
             }
             Step::Reorder(order) => {
@@ -1788,6 +1940,7 @@ impl App {
     }
 
     fn delete_heading(&mut self, heading: &Item) {
+        self.cut = None;
         let Some(project) = heading.project_uuid() else {
             return;
         };

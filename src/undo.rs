@@ -18,6 +18,8 @@ pub enum Step {
         change: Change,
         place: Option<Order>,
     },
+    /// Throw a pasted to-do away again. The item is what it was when deleted.
+    Unpaste(Box<Item>),
     Reorder(Order),
     /// Move to-dos back to the heading they came from.
     Carry {

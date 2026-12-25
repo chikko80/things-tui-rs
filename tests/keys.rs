@@ -1350,3 +1350,68 @@ fn dot_doesnt_repeat_what_came_before_a_new_name() {
         assert_eq!(app.outbox.len(), 2, "{keys}");
     }
 }
+
+#[test]
+fn dd_and_p_move_a_to_do_within_a_list() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "p");
+    assert!(app.outbox.is_empty(), "nothing was deleted yet");
+    press(&mut app, "ddjp");
+    assert_eq!(shown(&app), ["VENUE", "MILK", "BRIEF", "MUM"]);
+    assert_eq!(selected(&app), "BRIEF");
+    let Write::Restore { item, attributes } = &app.outbox[1] else {
+        panic!("{:?}", app.outbox);
+    };
+    assert!(writes::restore(item, attributes).contains(r#"{"trashed":false}"#));
+    assert_eq!(app.outbox.len(), 3, "it was in Today already");
+    let sent = app.outbox.len();
+    press(&mut app, "p");
+    assert_eq!(app.outbox.len(), sent, "it is pasted once");
+
+    press(&mut app, "ddggP");
+    assert_eq!(shown(&app), ["BRIEF", "VENUE", "MILK", "MUM"]);
+}
+
+#[test]
+fn p_puts_the_deleted_to_do_in_the_list_you_are_in() {
+    let db = Db::new();
+    for (go, attribute) in [
+        ("gplaunch\n", r#""list-id":"PROJ-LAUNCH""#), // on BRIEF, above the headings
+        ("gplaunch\nj", r#""heading-id":"HEAD-PREP""#),
+        ("gplaunch\njf", r#""heading-id":"HEAD-PREP""#), // folded
+        ("gpwork\n", r#""list-id":"AREA-WORK""#),
+        ("gs", r#""when":"someday""#),
+        ("gtG", r#""when":"evening""#),
+    ] {
+        let mut app = app(&db);
+        press(&mut app, &format!("jjdd{go}p"));
+        let mut place = app.outbox.iter().filter_map(|w| match w {
+            Write::Restore { item, attributes } => Some(writes::restore(item, attributes)),
+            _ => None,
+        });
+        assert!(place.next_back().unwrap().contains(attribute), "{go}");
+        assert_eq!(selected(&app), "MILK", "{go}");
+
+        // Back to the Trash, then back to where it came from.
+        press(&mut app, "u");
+        assert_eq!(
+            app.outbox.last(),
+            Some(&Write::Trash(Kind::Todo, "MILK".into()))
+        );
+        assert!(!shown(&app).contains(&"MILK"));
+        press(&mut app, "ugt");
+        assert_eq!(shown(&app), ["BRIEF", "VENUE", "MILK", "MUM"], "{go}");
+    }
+    let mut app = app(&db);
+    press(&mut app, "jjddgip");
+    assert_eq!(app.outbox[2], Write::ToInbox("MILK".into()));
+    assert!(shown(&app).contains(&"MILK"));
+    press(&mut app, "ddglp");
+    assert_eq!(app.toast.as_ref().unwrap().level, Level::Warning);
+    press(&mut app, "gtp");
+    assert!(
+        shown(&app).contains(&"MILK"),
+        "it can still be pasted elsewhere"
+    );
+}

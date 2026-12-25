@@ -31,6 +31,8 @@ pub enum Action {
     Cancel,
     Duplicate,
     Delete,
+    /// Put the deleted to-do above (-1) or below (1) the cursor.
+    Paste(i32),
     Undo,
     /// Do the last change again, to what is selected now.
     Repeat,
@@ -113,6 +115,8 @@ pub const COMMANDS: &[Command] = &[
     ("cancel", "X", "cancel", Cancel),
     ("duplicate", "yy", "duplicate", Duplicate),
     ("delete", "dd", "delete (to Trash)", Delete),
+    ("paste-below", "p", "paste below", Paste(1)),
+    ("paste-above", "P", "paste above", Paste(-1)),
     ("undo", "u", "undo", Undo),
     ("repeat", ".", "repeat", Repeat),
     ("log-completed", "", "log completed", LogCompleted),
@@ -496,6 +500,11 @@ pub const HELP: [&[Section]; 2] = [
                 (&["done"], "Done, again to reopen", "⌘K"),
                 (&["cancel"], "Cancel", "⌥⌘K"),
                 (&["duplicate", "delete"], "Duplicate / delete", "⌘D ⌫"),
+                (
+                    &["paste-below", "paste-above"],
+                    "Paste deleted below / above",
+                    "⌘V",
+                ),
                 (&["undo", "repeat"], "Undo / repeat", "⌘Z"),
                 (&["move"], "Move to…", "⇧⌘M"),
                 (&["select"], "Select several to move", ""),
