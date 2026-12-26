@@ -1,8 +1,8 @@
 //! What it takes to undo a change. Things has no undo for other apps, so each
 //! change remembers how things were before it.
 
-use crate::model::{Item, Kind, Link, Start, Status, today};
-use crate::writes::{Change, Entry, Write};
+use crate::model::{Item, Kind, Link, Start, Status};
+use crate::writes::{self, Change, Entry, Write};
 
 pub struct Undo {
     /// What was done, as it was shown.
@@ -20,6 +20,8 @@ pub enum Step {
     },
     /// Throw a pasted to-do away again. The item is what it was when deleted.
     Unpaste(Box<Item>),
+    /// Throw a pasted copy away.
+    Uncopy(Item),
     Reorder(Order),
     /// Move to-dos back to the heading they came from.
     Carry {
@@ -56,7 +58,7 @@ pub struct Order {
 pub fn restore(item: &Item, change: &Change) -> Vec<Write> {
     let set = |attributes| {
         vec![Write::Restore {
-            item: crate::writes::entry(item),
+            item: writes::entry(item),
             attributes,
         }]
     };
@@ -76,35 +78,10 @@ pub fn restore(item: &Item, change: &Change) -> Vec<Write> {
         Change::When(_) | Change::MoveTo(_) if item.start == Start::Inbox => {
             vec![Write::ToInbox(item.uuid.clone())]
         }
-        Change::When(_) => set(vec![("when", when(item).into())]),
-        Change::MoveTo(_) | Change::Under { .. } => set(vec![match &item.heading {
-            Some(heading) => ("heading-id", heading.uuid.clone().into()),
-            None => {
-                let list = item.project.as_ref().or(item.area.as_ref());
-                let uuid = list.map_or(String::new(), |l| l.uuid.clone());
-                ("list-id", uuid.into())
-            }
-        }]),
+        Change::When(_) => set(vec![("when", writes::when(item).into())]),
+        Change::MoveTo(_) | Change::Under { .. } => set(vec![writes::parent(item)]),
         Change::Trash => set(vec![("trashed", false.into())]),
         // Undone by removing the copy.
         Change::Duplicate => Vec::new(),
-    }
-}
-
-fn when(item: &Item) -> String {
-    let Some(date) = item.start_date else {
-        return match item.start {
-            Start::Someday => "someday".into(),
-            _ => "anytime".into(),
-        };
-    };
-    let day = match date > today() {
-        true => date.to_string(),
-        false if item.evening => "evening".into(),
-        false => today().to_string(),
-    };
-    match &item.reminder {
-        Some(time) => format!("{day}@{time}"),
-        None => day,
     }
 }

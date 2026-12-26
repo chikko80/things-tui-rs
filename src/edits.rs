@@ -16,9 +16,16 @@ pub const HOLD: Duration = Duration::from_secs(5);
 
 /// Marks to-dos that Things hasn't given a real ID yet.
 const NEW: &str = "new:";
+/// The same for pasted copies. Unlike for new ones, Things does tell their real
+/// ID, so changes sent after the copy can already use this one.
+const COPY: &str = "copy:";
 
 pub fn is_new(uuid: &str) -> bool {
-    uuid.starts_with(NEW)
+    uuid.starts_with(NEW) || is_copy(uuid)
+}
+
+pub fn is_copy(uuid: &str) -> bool {
+    uuid.starts_with(COPY)
 }
 
 /// The order of a group of items after one of them was moved.
@@ -35,6 +42,8 @@ pub struct Edits {
     changes: Vec<(String, Change, Instant)>,
     added: Vec<(Item, Instant)>,
     orders: Vec<(Order, Instant)>,
+    /// The real IDs of added to-dos.
+    arrived: HashMap<String, String>,
     count: usize,
 }
 
@@ -60,6 +69,31 @@ impl Edits {
             }
         }
         self.added.push((item, now + HOLD));
+    }
+
+    /// Add an open to-do like `item`. Returns the copy.
+    pub fn copy(&mut self, item: &Item, now: Instant) -> Item {
+        self.count += 1;
+        let copy = Item {
+            title: item.title.clone(),
+            notes: item.notes.clone(),
+            start: item.start,
+            evening: item.evening,
+            start_date: item.start_date,
+            deadline: item.deadline,
+            reminder: item.reminder.clone(),
+            area: item.area.clone(),
+            project: item.project.clone(),
+            heading: item.heading.clone(),
+            heading_project: item.heading_project.clone(),
+            tags: item.tags.clone(),
+            checklist: item.checklist.clone(),
+            today_index: item.today_index,
+            today_reference: item.today_reference,
+            ..blank(format!("{COPY}{}", self.count), "")
+        };
+        self.added.push((copy.clone(), now + HOLD));
+        copy
     }
 
     pub fn reorder(&mut self, today: bool, uuids: Vec<String>, now: Instant) {
@@ -95,8 +129,8 @@ impl Edits {
         self.changes.retain(|(_, _, until)| *until > now);
         self.restored.retain(|(_, until)| *until > now);
         self.orders.retain(|(_, until)| *until > now);
-        let mut arrived = HashMap::new();
-        let mut claimed = HashSet::new();
+        let arrived = &mut self.arrived;
+        let mut claimed: HashSet<String> = arrived.values().cloned().collect();
         self.added.retain(|(new, until)| {
             let real = base.items.iter().find(|i| {
                 i.title == new.title && i.created >= new.created && !claimed.contains(&i.uuid)
@@ -112,15 +146,20 @@ impl Edits {
             && self.added.is_empty()
             && self.orders.is_empty()
         {
-            return (Arc::clone(base), arrived);
+            return (Arc::clone(base), self.arrived.clone());
         }
+        let real = |uuid: &String| self.arrived.get(uuid).unwrap_or(uuid).clone();
         let mut shown = Snapshot::clone(base);
+        for (item, _) in &self.added {
+            shown.insert_first(item.clone());
+        }
         for (item, _) in &self.restored {
             if let Some(shown) = shown.get_mut(&item.uuid) {
                 *shown = item.clone();
             }
         }
         for (uuid, change, _) in &self.changes {
+            let uuid = &real(uuid);
             if let Some(item) = shown.get_mut(uuid) {
                 apply(base, item, change);
             }
@@ -129,16 +168,14 @@ impl Edits {
             }
         }
         for (order, _) in &self.orders {
+            let uuids: Vec<String> = order.uuids.iter().map(real).collect();
             if order.today {
-                shown.order_today(&order.uuids);
+                shown.order_today(&uuids);
             } else {
-                shown.order(&order.uuids);
+                shown.order(&uuids);
             }
         }
-        for (item, _) in &self.added {
-            shown.insert_first(item.clone());
-        }
-        (Arc::new(shown), arrived)
+        (Arc::new(shown), self.arrived.clone())
     }
 }
 

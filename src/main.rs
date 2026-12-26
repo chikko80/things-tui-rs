@@ -48,7 +48,7 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    match runtime::run(path, keymap, Box::new(SystemSender)) {
+    match runtime::run(path, keymap, Box::new(SystemSender::default())) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("things-rs: {e}");

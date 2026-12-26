@@ -1,9 +1,11 @@
 //! Changes, sent through the Things URL scheme, which doesn't report back, so
 //! "sent" is all we ever know. What it can't do goes through AppleScript.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::process::Command;
 
-use crate::model::{Item, Kind, Link, Snapshot};
+use crate::model::{Check, Item, Kind, Link, Snapshot, Start, today};
 use crate::server;
 
 /// An item for the server: its type and ID.
@@ -63,6 +65,11 @@ pub enum Write {
         attributes: Vec<(&'static str, Value)>,
     },
     ToInbox(String),
+    /// A new to-do like another one. Until Things gives it an ID it goes by `id`.
+    Copy {
+        id: String,
+        attributes: Vec<(&'static str, Value)>,
+    },
 }
 
 /// A value for the server.
@@ -71,6 +78,7 @@ pub enum Value {
     Text(String),
     Texts(Vec<String>),
     Yes(bool),
+    Checklist(Vec<Check>),
 }
 
 impl From<String> for Value {
@@ -100,6 +108,17 @@ impl Value {
                 format!("[{}]", texts.join(","))
             }
             Value::Yes(yes) => yes.to_string(),
+            Value::Checklist(checks) => {
+                let one = |c: &Check| {
+                    format!(
+                        r#"{{"type":"checklist-item","attributes":{{"title":{},"completed":{}}}}}"#,
+                        json(&c.title),
+                        c.done
+                    )
+                };
+                let checks: Vec<String> = checks.iter().map(one).collect();
+                format!("[{}]", checks.join(","))
+            }
         }
     }
 }
@@ -117,11 +136,23 @@ pub trait Sender: Send {
     fn send(&self, write: &Write) -> Result<(), String>;
 }
 
-pub struct SystemSender;
+#[derive(Default)]
+pub struct SystemSender {
+    /// The real IDs of the copies made.
+    copies: RefCell<HashMap<String, String>>,
+}
 
 impl Sender for SystemSender {
     fn send(&self, write: &Write) -> Result<(), String> {
+        let write = &resolve(write, &self.copies.borrow());
         match write {
+            Write::Copy { id, attributes } => {
+                let answer = server::ask("CreateOrUpdateItems", &copy_of(id, attributes))?;
+                let real =
+                    server::assigned(&answer, id).ok_or("Things didn't say what it added")?;
+                self.copies.borrow_mut().insert(id.clone(), real);
+                Ok(())
+            }
             Write::Url(url) => Self::open(url),
             Write::Trash(kind, uuid) => Self::trash(*kind, uuid),
             Write::Reorder {
@@ -162,6 +193,28 @@ impl Sender for SystemSender {
             Write::LogCompleted => Self::script("log completed now", &[]),
         }
     }
+}
+
+/// `write` with the real IDs of copies.
+pub fn resolve(write: &Write, copies: &HashMap<String, String>) -> Write {
+    let mut write = write.clone();
+    let real = |uuid: &mut String| {
+        if let Some(real) = copies.get(uuid) {
+            *uuid = real.clone();
+        }
+    };
+    match &mut write {
+        Write::Reorder {
+            items, neighbour, ..
+        } => {
+            items.iter_mut().for_each(|(_, uuid)| real(uuid));
+            real(&mut neighbour.1);
+        }
+        Write::Trash(_, uuid) => real(uuid),
+        // The rest is only done to items that already have their ID.
+        _ => {}
+    }
+    write
 }
 
 impl SystemSender {
@@ -216,15 +269,76 @@ pub fn delete_heading(uuid: &str) -> String {
 }
 
 /// The arguments of `CreateOrUpdateItems` to set an item back.
-pub fn restore((kind, id): &Entry, attributes: &[(&str, Value)]) -> String {
+pub fn restore(item: &Entry, attributes: &[(&str, Value)]) -> String {
+    with_attributes(item, "update", attributes)
+}
+
+/// The arguments of `CreateOrUpdateItems` for a copy of a to-do.
+pub fn copy_of(id: &str, attributes: &[(&str, Value)]) -> String {
+    with_attributes(&("to-do", id.into()), "create", attributes)
+}
+
+fn with_attributes((kind, id): &Entry, operation: &str, attributes: &[(&str, Value)]) -> String {
     let attributes: Vec<String> = attributes
         .iter()
         .map(|(name, value)| format!(r#""{name}":{}"#, value.json()))
         .collect();
     let attributes = attributes.join(",");
     format!(
-        r#"{{"items":[{{"type":"{kind}","id":"{id}","operation":"update","attributes":{{{attributes}}}}}]}}"#
+        r#"{{"items":[{{"type":"{kind}","id":"{id}","operation":"{operation}","attributes":{{{attributes}}}}}]}}"#
     )
+}
+
+/// Make the to-do `item`, which only we know yet.
+pub fn copy(item: &Item) -> Write {
+    let mut attributes = vec![
+        ("title", item.title.clone().into()),
+        ("notes", item.notes.clone().into()),
+        ("tags", item.tags.clone().into()),
+        ("checklist-items", Value::Checklist(item.checklist.clone())),
+    ];
+    if let Some(day) = item.deadline {
+        attributes.push(("deadline", day.to_string().into()));
+    }
+    // Without these it goes to the Inbox.
+    if item.start != Start::Inbox {
+        attributes.extend([("when", when(item).into()), parent(item)]);
+    }
+    Write::Copy {
+        id: item.uuid.clone(),
+        attributes,
+    }
+}
+
+/// The heading, project or area an item is in, for the server.
+pub fn parent(item: &Item) -> (&'static str, Value) {
+    match &item.heading {
+        Some(heading) => ("heading-id", heading.uuid.clone().into()),
+        None => {
+            let list = item.project.as_ref().or(item.area.as_ref());
+            let uuid = list.map_or(String::new(), |l| l.uuid.clone());
+            ("list-id", uuid.into())
+        }
+    }
+}
+
+/// When an item is planned, for the server.
+pub fn when(item: &Item) -> String {
+    let Some(date) = item.start_date else {
+        return match item.start {
+            Start::Someday => "someday".into(),
+            _ => "anytime".into(),
+        };
+    };
+    let day = match date > today() {
+        true => date.to_string(),
+        false if item.evening => "evening".into(),
+        false => today().to_string(),
+    };
+    match &item.reminder {
+        Some(time) => format!("{day}@{time}"),
+        None => day,
+    }
 }
 
 /// The arguments of `CreateOrUpdateItems` for a heading with to-dos that

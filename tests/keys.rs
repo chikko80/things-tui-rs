@@ -121,7 +121,6 @@ fn one_key_changes() {
     let next_week = format!("when={}", day(7));
     for (keys, change) in [
         ("X", "canceled=true"),
-        ("yy", "duplicate=true"),
         ("st", "when=today"),
         ("se", "when=evening"),
         ("sa", "when=anytime"),
@@ -1416,4 +1415,123 @@ fn p_puts_the_deleted_to_do_in_the_list_you_are_in() {
         shown(&app).contains(&"MILK"),
         "it can still be pasted elsewhere"
     );
+}
+
+fn copies(app: &App) -> Vec<String> {
+    let copy = |w: &Write| match w {
+        Write::Copy { id, attributes } => Some(writes::copy_of(id, attributes)),
+        _ => None,
+    };
+    app.outbox.iter().filter_map(copy).collect()
+}
+
+#[test]
+fn yy_only_copies_and_p_pastes_as_often_as_you_like() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "yy");
+    assert!(app.outbox.is_empty(), "nothing changes yet");
+    assert_eq!(shown(&app), ["BRIEF", "VENUE", "MILK", "MUM"]);
+
+    press(&mut app, "jpp");
+    assert_eq!(
+        shown(&app),
+        ["BRIEF", "VENUE", "copy:1", "copy:2", "MILK", "MUM"]
+    );
+    assert_eq!(selected(&app), "copy:2");
+    let today = day(0);
+    let deadline = day(2);
+    assert_eq!(
+        copies(&app)[0],
+        format!(
+            concat!(
+                r#"{{"items":[{{"type":"to-do","id":"copy:1","operation":"create","attributes":{{"#,
+                r#""title":"Write brief","notes":"","tags":[],"checklist-items":["#,
+                r#"{{"type":"checklist-item","attributes":{{"title":"Outline","completed":true}}}},"#,
+                r#"{{"type":"checklist-item","attributes":{{"title":"Draft","completed":false}}}}],"#,
+                r#""deadline":"{}","when":"{}","list-id":"PROJ-LAUNCH"}}}}]}}"#
+            ),
+            deadline, today
+        )
+    );
+    let place = &app.outbox[3];
+    let Write::Reorder {
+        items, neighbour, ..
+    } = place
+    else {
+        panic!("{place:?}");
+    };
+    assert_eq!(items[0].1, "copy:2");
+    assert_eq!(neighbour.1, "copy:1");
+    let known = [("copy:1", "REAL1"), ("copy:2", "REAL2")];
+    let known = known.map(|(id, real)| (id.to_string(), real.to_string()));
+    let resolved = writes::resolve(place, &known.into());
+    assert!(matches!(resolved, Write::Reorder { items, neighbour, .. }
+        if items[0].1 == "REAL2" && neighbour.1 == "REAL1"));
+
+    press(&mut app, "u");
+    assert_eq!(
+        app.outbox.last(),
+        Some(&Write::Trash(Kind::Todo, "copy:2".into()))
+    );
+    press(&mut app, "u");
+    assert_eq!(shown(&app), ["BRIEF", "VENUE", "MILK", "MUM"]);
+}
+
+#[test]
+fn pasted_copies_stay_in_place_when_things_has_saved_them() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "yyPp");
+    assert_eq!(shown(&app)[..3], ["copy:1", "copy:2", "BRIEF"]);
+    // They arrive one by one, at the end, before Things has moved them.
+    for (uuid, expected) in [("R1", ["R1", "copy:2"]), ("R2", ["R1", "R2"])] {
+        db.run(
+            "INSERT INTO TMTask (uuid, title, startDate, todayIndex, creationDate) \
+             VALUES (?, 'Write brief', ?, 99, ?)",
+            rusqlite::params![uuid, packed(0), common::hours_ago(0) + 1.0],
+        );
+        app.set_snapshot(db.load());
+        assert_eq!(shown(&app)[..2], expected);
+        assert_eq!(selected(&app), expected[1]);
+    }
+    press(&mut app, "uu");
+    assert_eq!(shown(&app), ["BRIEF", "VENUE", "MILK", "MUM"]);
+}
+
+#[test]
+fn a_copy_goes_where_you_paste_it() {
+    let db = Db::new();
+    for (go, attributes) in [
+        (
+            "gplaunch\nj",
+            r#""when":"anytime","heading-id":"HEAD-PREP""#,
+        ),
+        ("gpwork\n", r#""list-id":"AREA-WORK""#),
+        ("gs", r#""when":"someday","list-id":"""#),
+    ] {
+        let mut app = app(&db);
+        // Done long ago, but the copy is still to do.
+        press(&mut app, &format!("glGyy{go}p"));
+        assert!(copies(&app)[0].contains(attributes), "{}", copies(&app)[0]);
+        assert_eq!(app.selected().unwrap().status, Status::Open);
+        assert_eq!(selected(&app), "copy:1", "{go}");
+    }
+    let mut app = app(&db);
+    press(&mut app, "yygip");
+    assert!(!copies(&app)[0].contains("when") && !copies(&app)[0].contains("list-id"));
+    assert!(shown(&app).contains(&"copy:1"));
+    // Deleting takes the place of what was copied, but undoing that doesn't matter.
+    press(&mut app, "gtddjyyup");
+    assert!(copies(&app)[1].contains("Buy milk"));
+}
+
+#[test]
+fn a_copied_project_is_left_to_things() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "gpwork\nyy");
+    assert!(app.outbox.is_empty());
+    press(&mut app, "p");
+    assert!(only_url(&app).starts_with("things:///update-project?id=PROJ-LAUNCH&duplicate=true"));
 }

@@ -29,7 +29,7 @@ pub enum Action {
     Rename,
     Complete,
     Cancel,
-    Duplicate,
+    Copy,
     Delete,
     /// Put the deleted to-do above (-1) or below (1) the cursor.
     Paste(i32),
@@ -66,7 +66,7 @@ impl Action {
                 | Rename
                 | Complete
                 | Cancel
-                | Duplicate
+                | Copy
                 | Delete
                 | Tags
                 | Schedule(_)
@@ -113,7 +113,7 @@ pub const COMMANDS: &[Command] = &[
     ("rename", "i", "rename", Rename),
     ("done", "space x", "done", Complete),
     ("cancel", "X", "cancel", Cancel),
-    ("duplicate", "yy", "duplicate", Duplicate),
+    ("copy", "yy", "copy", Copy),
     ("delete", "dd", "delete (to Trash)", Delete),
     ("paste-below", "p", "paste below", Paste(1)),
     ("paste-above", "P", "paste above", Paste(-1)),
@@ -499,12 +499,8 @@ pub const HELP: [&[Section]; 2] = [
                 (&["open"], "Open project / rename", "Return"),
                 (&["done"], "Done, again to reopen", "⌘K"),
                 (&["cancel"], "Cancel", "⌥⌘K"),
-                (&["duplicate", "delete"], "Duplicate / delete", "⌘D ⌫"),
-                (
-                    &["paste-below", "paste-above"],
-                    "Paste deleted below / above",
-                    "⌘V",
-                ),
+                (&["copy", "delete"], "Copy / delete", "⌘C ⌫"),
+                (&["paste-below", "paste-above"], "Paste below / above", "⌘V"),
                 (&["undo", "repeat"], "Undo / repeat", "⌘Z"),
                 (&["move"], "Move to…", "⇧⌘M"),
                 (&["select"], "Select several to move", ""),

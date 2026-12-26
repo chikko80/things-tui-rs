@@ -237,6 +237,14 @@ pub enum Confirm {
     },
 }
 
+/// What was deleted or copied last.
+#[derive(Clone)]
+enum Clip {
+    /// It comes back out of the Trash, once.
+    Cut(Item),
+    Copy(Item),
+}
+
 /// The last change, for doing it again.
 #[derive(Clone)]
 enum Repeat {
@@ -338,8 +346,8 @@ pub struct App {
     undos: Vec<Undo>,
     /// What `.` does again.
     last: Option<Repeat>,
-    /// The to-do deleted last, which `p` pastes.
-    cut: Option<Item>,
+    /// What `p` pastes.
+    clip: Option<Clip>,
     /// Items completed or canceled here stay in place until you leave the list.
     lingering: HashMap<String, Item>,
     /// A snapshot that arrived while a prompt or pop-up was open.
@@ -381,7 +389,7 @@ impl App {
             history: Vec::new(),
             undos: Vec::new(),
             last: None,
-            cut: None,
+            clip: None,
             lingering: HashMap::new(),
             waiting: None,
         };
@@ -933,10 +941,10 @@ impl App {
             Action::Undo => self.undo(),
             Action::Repeat => self.repeat(),
             Action::LogCompleted => self.popup = Some(Popup::Confirm(Confirm::LogCompleted)),
-            Action::Duplicate => {
+            Action::Copy => {
                 if let Some(item) = self.editable() {
-                    let message = format!("Duplicated '{}'", item.title);
-                    self.change(&item, Change::Duplicate, message);
+                    self.notify(Level::Info, format!("Copied '{}'", item.title));
+                    self.clip = Some(Clip::Copy(item));
                 }
             }
             Action::Move => self.open_move(),
@@ -1278,7 +1286,7 @@ impl App {
         };
         self.outbox.push(write);
         if change == Change::Trash {
-            self.cut = Some(item.clone()).filter(|i| i.kind == Kind::Todo);
+            self.clip = (item.kind == Kind::Todo).then(|| Clip::Cut(item.clone()));
         }
         let step = match &change {
             Change::Duplicate => self.removal(item.kind, &item.title),
@@ -1322,24 +1330,40 @@ impl App {
 
     // -- pasting --------------------------------------------------------------------
 
-    /// Take the to-do deleted last out of the Trash and put it at the cursor.
+    /// Put a copy, or the to-do deleted last, at the cursor.
     fn paste_item(&mut self, side: i32) {
-        let Some(cut) = self.cut.clone() else {
-            return self.notify(Level::Info, "Nothing to paste: delete a to-do first");
+        let (clip, copy) = match self.clip.clone() {
+            None => return self.notify(Level::Info, "Nothing to paste: use dd or yy first"),
+            // Only Things itself can copy all there is to these.
+            Some(Clip::Copy(item)) if item.kind == Kind::Project || item.template => {
+                let message = format!("Pasted '{}' next to the original", item.title);
+                return self.change(&item, Change::Duplicate, message);
+            }
+            Some(Clip::Copy(item)) => (item, true),
+            Some(Clip::Cut(item)) => (item, false),
         };
-        let Some((item, change)) = self.at_cursor(&cut) else {
+        let Some((mut item, change)) = self.at_cursor(&clip) else {
             return self.notify(Level::Warning, "Can't paste into this list");
         };
+        if copy {
+            item = self.edits.copy(&item, Instant::now());
+        }
         let order = self.beside_cursor(&item, side);
         if let Some(heading) = &item.heading {
             self.unfold(&heading.uuid);
         }
-        self.cut = None;
         self.anchor = None;
-        for change in std::iter::once(&Change::Trash).chain(&change) {
-            self.outbox.extend(undo::restore(&item, change));
-        }
-        self.edits.restore(&item, Instant::now());
+        let step = if copy {
+            self.outbox.push(writes::copy(&item));
+            Step::Uncopy(item.clone())
+        } else {
+            self.clip = None;
+            for change in std::iter::once(&Change::Trash).chain(&change) {
+                self.outbox.extend(undo::restore(&item, change));
+            }
+            self.edits.restore(&item, Instant::now());
+            Step::Unpaste(Box::new(clip))
+        };
         if let Some(order) = &order {
             self.put_back(order);
         }
@@ -1347,7 +1371,7 @@ impl App {
         let position = self.items().position(|i| i.uuid == item.uuid);
         self.set_cursor(position.unwrap_or(self.cursor));
         let message = format!("Pasted '{}'", item.title);
-        self.remember(&message, Step::Unpaste(Box::new(cut)));
+        self.remember(&message, step);
         self.notify(Level::Info, message);
     }
 
@@ -1420,7 +1444,7 @@ impl App {
         together
             && item.kind == other.kind
             && other.status == Status::Open
-            && !edits::is_new(&other.uuid)
+            && (!edits::is_new(&other.uuid) || edits::is_copy(&other.uuid))
     }
 
     /// How to put a pasted to-do next to the selected one, if Things lets them
@@ -1548,8 +1572,8 @@ impl App {
                 change,
                 place,
             } => {
-                if *change == Change::Trash {
-                    self.cut = None;
+                if *change == Change::Trash && matches!(self.clip, Some(Clip::Cut(_))) {
+                    self.clip = None;
                 }
                 self.outbox.extend(undo::restore(item, change));
                 self.lingering.remove(&item.uuid);
@@ -1569,7 +1593,12 @@ impl App {
                 self.outbox.push(Write::Trash(item.kind, item.uuid.clone()));
                 self.edits.restore(item, now);
                 self.edits.change(&item.uuid, Change::Trash, now);
-                self.cut = Some(Item::clone(item));
+                self.clip = Some(Clip::Cut(Item::clone(item)));
+                Some(item.uuid.clone())
+            }
+            Step::Uncopy(item) => {
+                self.outbox.push(Write::Trash(item.kind, item.uuid.clone()));
+                self.edits.change(&item.uuid, Change::Trash, now);
                 Some(item.uuid.clone())
             }
             Step::Reorder(order) => {
@@ -1940,7 +1969,7 @@ impl App {
     }
 
     fn delete_heading(&mut self, heading: &Item) {
-        self.cut = None;
+        self.clip = None;
         let Some(project) = heading.project_uuid() else {
             return;
         };

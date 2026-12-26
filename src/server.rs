@@ -15,6 +15,11 @@ const SETUP: &str = "This needs Things 3.26 or newer, with local MCP turned on i
 
 /// Call a tool of the server. `arguments` is JSON.
 pub fn call(tool: &str, arguments: &str) -> Result<(), String> {
+    ask(tool, arguments).map(drop)
+}
+
+/// Call a tool of the server and get its answer, as JSON without spaces.
+pub fn ask(tool: &str, arguments: &str) -> Result<String, String> {
     let mut client = Command::new(CLIENT)
         .arg("mcp")
         .stdin(Stdio::piped())
@@ -57,20 +62,26 @@ pub fn call(tool: &str, arguments: &str) -> Result<(), String> {
 }
 
 /// Quotes inside texts are escaped in JSON, so these can't be part of a title.
-fn result(answer: &str) -> Result<(), String> {
+fn result(answer: &str) -> Result<String, String> {
     let compact: String = answer.split_whitespace().collect();
     if !compact.contains(r#""id":1"#) {
         Err(SETUP.into())
     } else if compact.contains(r#""isError":true"#) || compact.contains(r#""error":{"#) {
         Err("Things didn't accept the change".into())
     } else {
-        Ok(())
+        Ok(compact)
     }
+}
+
+/// The ID that Things gave to what was added as `id`.
+pub fn assigned(answer: &str, id: &str) -> Option<String> {
+    let (_, rest) = answer.split_once(&format!(r#""{id}":""#))?;
+    rest.split('"').next().map(String::from)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::result;
+    use super::{assigned, result};
 
     #[test]
     fn answers_are_understood() {
@@ -79,5 +90,16 @@ mod tests {
         assert!(result(r#"{"id":1,"result":{"isError": true}}"#).is_err());
         assert!(result(r#"{"id":1,"error":{"code":-1}}"#).is_err());
         assert!(result(r#"{"id":0,"result":{}}"#).is_err());
+    }
+
+    #[test]
+    fn the_id_of_a_copy_is_found() {
+        let text = r#"{\"assignedIDs\":{\"copy:1\":\"No\"}}"#;
+        let answer = format!(
+            r#"{{"id": 1, "result": {{"text": "{text}", "structuredContent": {{"assignedIDs": {{"copy:1": "Yes"}}}}}}}}"#
+        );
+        let answer = result(&answer).unwrap();
+        assert_eq!(assigned(&answer, "copy:1").as_deref(), Some("Yes"));
+        assert_eq!(assigned(&answer, "copy:2"), None);
     }
 }

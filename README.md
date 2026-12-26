@@ -45,9 +45,9 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `i` | Rename |
 | `enter` | Open a project, or rename a to-do |
 | `space` or `x` / `X` | Done (again to reopen) / cancel |
-| `yy` | Duplicate |
+| `yy` | Copy, to paste with `p` as often as you like |
 | `dd` | Delete: move to the Things Trash. A heading is deleted for good, but its to-dos stay: they go to the heading above; it asks first unless the heading is empty |
-| `p` / `P` | Paste the to-do you deleted last below / above the cursor, also in another list. It comes back out of the Trash with everything in it |
+| `p` / `P` | Paste the to-do you copied or deleted last below / above the cursor, also in another list. A deleted one comes back out of the Trash with everything in it, once. A copied project goes next to the original |
 | `m` | Move: pick a project or area from a list |
 | `shift+down` / `shift+up` (or `alt+j` / `alt+k`) | Move the item down / up in its list, in a project also to the next heading; a heading moves with all its to-dos; in the sidebar, an area, or a project within its area |
 | `V` | Select several: stretch with `j` / `k`, then move them up, down or with `m`; `esc` stops |

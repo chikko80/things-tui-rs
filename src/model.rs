@@ -35,7 +35,7 @@ pub struct Link {
     pub title: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Check {
     pub title: String,
     pub done: bool,
