@@ -158,6 +158,9 @@ pub const COMMANDS: &[Command] = &[
     ("quit", "q ctrl+q", "quit", Quit),
 ];
 
+/// The setting for vim keys while typing, next to the commands.
+const VIM: &str = "vim-typing";
+
 /// One key press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Press {
@@ -265,7 +268,11 @@ pub enum Match {
     Nothing,
 }
 
-pub struct Keymap(Vec<(Vec<Press>, &'static Command)>);
+pub struct Keymap {
+    bindings: Vec<(Vec<Press>, &'static Command)>,
+    /// Vim keys while typing text.
+    pub vim: bool,
+}
 
 impl Default for Keymap {
     fn default() -> Self {
@@ -279,6 +286,7 @@ impl Keymap {
     /// of others.
     pub fn parse(settings: &str) -> Result<Keymap, String> {
         let mut own: Vec<(&str, Vec<Vec<Press>>)> = Vec::new();
+        let mut vim = false;
         for (n, line) in settings.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -289,6 +297,14 @@ impl Keymap {
                 .split_once('=')
                 .ok_or_else(|| wrong("write it like 'new = o n'".into()))?;
             let name = name.trim();
+            if name == VIM {
+                vim = match keys.trim() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(wrong(format!("'{VIM}' is on or off"))),
+                };
+                continue;
+            }
             if !COMMANDS.iter().any(|c| c.0 == name) {
                 return Err(wrong(format!("there is no command '{name}'")));
             }
@@ -329,11 +345,15 @@ impl Keymap {
             };
             bindings.extend(keys.into_iter().map(|k| (k, command)));
         }
-        Ok(Keymap(bindings))
+        Ok(Keymap { bindings, vim })
     }
 
     pub fn find(&self, pressed: &[Press]) -> Match {
-        match self.0.iter().find(|(keys, _)| keys.starts_with(pressed)) {
+        match self
+            .bindings
+            .iter()
+            .find(|(keys, _)| keys.starts_with(pressed))
+        {
             Some((keys, command)) if keys.len() == pressed.len() => Match::Action(command.3),
             Some(_) => Match::Partial,
             None => Match::Nothing,
@@ -343,7 +363,7 @@ impl Keymap {
     /// What can follow the keys pressed so far.
     pub fn hint(&self, pressed: &[Press]) -> String {
         let choices: Vec<String> = self
-            .0
+            .bindings
             .iter()
             .filter(|(keys, _)| keys.starts_with(pressed))
             .map(|(keys, command)| format!("{} {}", show(&keys[pressed.len()..]), command.2))
@@ -352,7 +372,7 @@ impl Keymap {
     }
 
     fn keys_of(&self, name: &str) -> impl Iterator<Item = &[Press]> {
-        self.0
+        self.bindings
             .iter()
             .filter(move |(_, command)| command.0 == name)
             .map(|(keys, _)| &keys[..])
@@ -379,7 +399,7 @@ impl Keymap {
         let key = |name: &str| match name.strip_suffix('*') {
             // The key that starts the sequences of a group of commands.
             Some(group) => self
-                .0
+                .bindings
                 .iter()
                 .find(|(keys, command)| command.0.starts_with(group) && keys.len() > 1)
                 .map(|(keys, _)| show(&keys[..1])),
@@ -414,6 +434,7 @@ pub fn defaults() -> String {
     COMMANDS
         .iter()
         .map(|(name, keys, _, _)| format!("{name} = {keys}\n"))
+        .chain([format!("{VIM} = off\n")])
         .collect()
 }
 

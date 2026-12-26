@@ -1607,3 +1607,66 @@ fn n_on_an_area_in_the_sidebar_adds_a_project() {
     press(&mut app, "gpwork\nnTea\n");
     assert!(only_url(&app).starts_with("things:///add?title=Tea"));
 }
+
+#[test]
+fn vim_keys_edit_text() {
+    let db = Db::new();
+    // Renames "Write brief"; `|` is the cursor.
+    for (keys, expected) in [
+        ("!", "Write brief!|"),
+        ("\x1b", "Write brie|f"),
+        ("\x1bhh", "Write br|ief"),
+        ("\x1b0", "|Write brief"),
+        ("\x1b0w", "Write |brief"),
+        ("\x1b0ww", "Write brie|f"),
+        ("\x1b0e", "Writ|e brief"),
+        ("\x1b0ee", "Write brie|f"),
+        ("\x1bb", "Write |brief"),
+        ("\x1bbb", "|Write brief"),
+        ("\x1bbbb", "|Write brief"),
+        ("\x1b0$", "Write brie|f"),
+        ("\x1bx", "Write bri|e"),
+        ("\x1b0dw", "|brief"),
+        ("\x1b0cwRead", "Read| brief"),
+        ("\x1b0de", "| brief"),
+        ("\x1bdb", "Write |f"),
+        ("\x1bbD", "Write| "),
+        ("\x1bbCmail", "Write mail|"),
+        ("\x1bdd", "|"),
+        ("\x1bddx", "|"),
+        ("\x1bccTea", "Tea|"),
+        ("\x1b0iRe", "Re|Write brief"),
+        ("\x1b0aa", "Wa|rite brief"),
+        ("\x1bbIRe", "Re|Write brief"),
+        ("\x1b0A!", "Write brief!|"),
+        ("\x1b0d\x1bw", "Write |brief"), // esc drops the d
+        ("\x1b0dzw", "Write |brief"),
+        ("\x1b0dwu", "|Write brief"),
+        ("\x1bxxuu", "Write brie|f"),
+        ("\x1bxxuuuu", "Write brie|f"),
+        (" now\x1bu", "Write brie|f"),
+        ("\x1bccTea\x1bu", "Write brie|f"),
+        ("s 2/3, \u{fc}b\x1bbb", "Write briefs 2/3|, \u{fc}b"),
+        ("\x1b^a^kq", "Write brie|f"),
+    ] {
+        let mut app = with_keys(&db, "vim-typing = on");
+        press(&mut app, &format!("r{keys}"));
+        let field = &app.prompt.as_ref().expect(keys).field;
+        let mut shown = field.text.clone();
+        shown.insert(field.before_cursor().len(), '|');
+        assert_eq!(shown, expected, "{keys:?}");
+    }
+
+    let mut app = with_keys(&db, "vim-typing = on");
+    press(&mut app, "r\x1b\x1b");
+    assert!(app.prompt.is_none() && app.outbox.is_empty());
+    press(&mut app, "r\x1b0cwRead\x1b\n");
+    assert_eq!(only_url(&app), update("BRIEF", "title=Read%20brief"));
+    // One escape still closes Quick Find.
+    press(&mut app, "/x\x1b");
+    assert!(app.popup.is_none());
+
+    assert!(Keymap::parse("vim-typing = yes").is_err());
+    assert!(!Keymap::default().vim);
+    assert!(Keymap::parse(&keys::defaults()).is_ok());
+}

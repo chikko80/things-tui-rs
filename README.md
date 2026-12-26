@@ -93,6 +93,12 @@ delete =
 - `things-rs --keys` lists all commands with their default keys.
 - Restart the app to use the new keys. `ctrl+c` always quits, and the keys inside pop-ups are fixed.
 
+### Vim keys while typing
+
+Put `vim-typing = on` in the same file to edit titles, dates and tags like in vim. You start out typing; `esc` goes to normal mode, and `esc` again cancels. `enter` saves in both.
+
+In normal mode: `h` `l` `w` `b` `e` `0` `$` move, `x` `D` `C` `dd` `cc`, and `d` or `c` with a movement (`dw`, `cw`), delete or change, `i` `a` `I` `A` go back to typing, and `u` undoes. Quick Find and the list you move things to don't have this.
+
 ## Speed
 
 Compared with the Python TUI it was ported from (a locally modified copy):

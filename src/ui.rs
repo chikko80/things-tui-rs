@@ -413,7 +413,13 @@ fn draw_field(frame: &mut Frame, field: &Field, area: Rect) {
 
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let hints = match (&app.prompt, &app.popup) {
-        (Some(_), _) => vec![("enter".into(), "OK"), ("esc".into(), "Cancel")],
+        (Some(prompt), _) => {
+            let esc = match &prompt.vim {
+                Some(vim) if !vim.normal => "Normal mode",
+                _ => "Cancel",
+            };
+            vec![("enter".into(), "OK"), ("esc".into(), esc)]
+        }
         (None, Some(Popup::Move(_))) => vec![("enter".into(), "Move"), ("esc".into(), "Cancel")],
         (None, Some(Popup::Find(_))) => vec![("enter".into(), "Open"), ("esc".into(), "Cancel")],
         (None, Some(Popup::Confirm(_))) => vec![("y".into(), "Yes"), ("n".into(), "No")],
@@ -471,6 +477,11 @@ fn draw_prompt(frame: &mut Frame, prompt: &Prompt, screen: Rect) {
     let question = Span::styled(prompt.question.clone(), Style::new().fg(MUTED));
     let question = style::truncate(vec![question], inner.width as usize);
     put(frame.buffer_mut(), inner, inner.x, inner.y, question);
+    if prompt.vim.as_ref().is_some_and(|v| v.normal) {
+        let mode = Span::styled(" NORMAL", Style::new().fg(AMBER).bold());
+        let x = inner.right().saturating_sub(mode.width() as u16);
+        put(frame.buffer_mut(), inner, x, inner.y, vec![mode]);
+    }
     draw_entry(frame, inner, &prompt.field, prompt.placeholder);
 }
 

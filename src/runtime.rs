@@ -149,6 +149,7 @@ pub fn restore() {
         DisableBracketedPaste,
         DisableMouseCapture,
         LeaveAlternateScreen,
+        cursor::SetCursorStyle::DefaultUserShape,
         cursor::Show
     );
 }
@@ -247,7 +248,13 @@ fn receive(app: &mut App, message: Message) -> bool {
 }
 
 fn render(screen: &mut Screen, app: &mut App) -> io::Result<()> {
-    queue!(screen.backend_mut(), BeginSynchronizedUpdate)?;
+    let vim = app.prompt.as_ref().and_then(|p| p.vim.as_ref());
+    let shape = match vim {
+        None => cursor::SetCursorStyle::DefaultUserShape,
+        Some(vim) if vim.normal => cursor::SetCursorStyle::SteadyBlock,
+        Some(_) => cursor::SetCursorStyle::SteadyBar,
+    };
+    queue!(screen.backend_mut(), BeginSynchronizedUpdate, shape)?;
     screen.draw(|frame| ui::draw(frame, app))?;
     queue!(screen.backend_mut(), EndSynchronizedUpdate)?;
     screen.backend_mut().flush()

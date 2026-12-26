@@ -61,6 +61,17 @@ fn sequences_use_the_bottom_line_and_prompts_the_middle() {
 }
 
 #[test]
+fn vims_normal_mode_shows() {
+    let db = Db::new();
+    let mut app = app(&db);
+    app.keys = Keymap::parse("vim-typing = on").unwrap();
+    press(&mut app, "r");
+    assert!(!screen(&mut app, 110, 24).concat().contains("NORMAL"));
+    press(&mut app, "\x1b");
+    assert!(screen(&mut app, 110, 24)[11].ends_with(" NORMAL"));
+}
+
+#[test]
 fn the_keys_page_fits_a_small_terminal() {
     let db = Db::new();
     let mut app = app(&db);

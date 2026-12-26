@@ -20,6 +20,7 @@ use crate::keys::{Action, Keymap, Match, Press};
 use crate::model::{Item, Kind, Link, Snapshot, Start, Status, today};
 use crate::style;
 use crate::undo::{self, Order, Step, Undo};
+use crate::vim::Vim;
 use crate::writes::{self, Change, ListName, Target, Write};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -146,7 +147,7 @@ impl Field {
         self.cursor += clean.chars().count();
     }
 
-    fn delete(&mut self, from: usize, to: usize) {
+    pub fn delete(&mut self, from: usize, to: usize) {
         self.text.replace_range(self.byte(from)..self.byte(to), "");
         self.cursor = from;
     }
@@ -198,6 +199,8 @@ pub struct Prompt {
     pub question: String,
     pub placeholder: &'static str,
     pub field: Field,
+    /// If the user wants vim keys.
+    pub vim: Option<Vim>,
     ask: Ask,
 }
 
@@ -756,7 +759,13 @@ impl App {
 
     fn paste(&mut self, text: &str) {
         if let Some(prompt) = &mut self.prompt {
+            if let Some(vim) = &mut prompt.vim {
+                vim.save(&prompt.field);
+            }
             prompt.field.insert(text);
+            if let Some(vim) = prompt.vim.as_ref().filter(|v| v.normal) {
+                vim.stay_on_text(&mut prompt.field);
+            }
         } else if let Some(Popup::Move(picker)) = &mut self.popup {
             picker.filter.insert(text);
             picker.selected = 0;
@@ -866,6 +875,12 @@ impl App {
     fn prompt_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Esc => {
+                if let Some(prompt) = &mut self.prompt
+                    && let Some(vim) = &mut prompt.vim
+                    && !vim.escape(&mut prompt.field)
+                {
+                    return;
+                }
                 self.prompt = None;
                 self.apply_waiting();
             }
@@ -877,7 +892,12 @@ impl App {
             }
             _ => {
                 if let Some(prompt) = &mut self.prompt {
-                    prompt.field.key(key);
+                    match &mut prompt.vim {
+                        Some(vim) if vim.normal => vim.key(&mut prompt.field, key),
+                        _ => {
+                            prompt.field.key(key);
+                        }
+                    }
                 }
             }
         }
@@ -2160,10 +2180,12 @@ impl App {
             Ask::Deadline(_) => "tmw, fri, +3 or 2026-11-15",
             _ => "",
         };
+        let field = Field::new(value.into());
         self.prompt = Some(Prompt {
             question: question.into(),
             placeholder,
-            field: Field::new(value.into()),
+            vim: self.keys.vim.then(|| Vim::new(&field)),
+            field,
             ask,
         });
     }
