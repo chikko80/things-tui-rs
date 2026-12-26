@@ -32,6 +32,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 |---|---|
 | `j` / `k` (or arrows) | Down / up |
 | `h` / `l` | Focus the sidebar / focus the list, or open the selected project |
+| `ctrl+h` / `ctrl+l` | Jump to the sidebar / the list |
 | `gg` / `G` | Top / bottom |
 | `ctrl+d` / `ctrl+u` | Half a page down / up |
 | `/` | Quick Find: type a few letters of any to-do, project, area, heading, tag or note, pick with the arrows or `ctrl+n` / `ctrl+p`, and `enter` takes you there. The last row shows all matches as a list |

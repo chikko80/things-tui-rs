@@ -1562,3 +1562,21 @@ fn a_copy_never_jumps_to_the_top() {
     assert_eq!(shown(&app), ["BRIEF", "VENUE", "copy:1", "MILK", "MUM"]);
     assert_eq!(after(&app), "VENUE");
 }
+
+#[test]
+fn ctrl_h_and_l_jump_between_the_columns() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "gpwork\n");
+    let area = app.current.clone();
+    for (key, focus) in [
+        ("^h", Focus::Sidebar),
+        ("^h", Focus::Sidebar),
+        ("^l", Focus::List),
+        ("^l", Focus::List), // `l` would open the project here
+    ] {
+        press(&mut app, key);
+        assert_eq!(app.focus, focus);
+        assert_eq!(app.current, area);
+    }
+}

@@ -906,6 +906,7 @@ impl App {
                 self.focus = Focus::Sidebar;
             }
             Action::PaneRight => self.pane_right(),
+            Action::FocusList => self.focus = Focus::List,
             Action::NextPane => self.next_pane(),
             Action::Go(list) => self.select_source(Key::Builtin(list), true),
             Action::Jump => self.ask(Ask::Jump, "Go to list, project or area", ""),
