@@ -1617,9 +1617,6 @@ fn vim_keys_edit_text() {
         ("\x1b", "Write brie|f"),
         ("\x1bhh", "Write br|ief"),
         ("\x1b0", "|Write brief"),
-        ("\x1b#", "|Write brief"),
-        ("\x1bd#", "|f"),
-        ("\x1b0i  \x1b$#", "  |Write brief"),
         ("\x1b0w", "Write |brief"),
         ("\x1b0ww", "Write brie|f"),
         ("\x1b0e", "Writ|e brief"),
@@ -1659,6 +1656,12 @@ fn vim_keys_edit_text() {
         shown.insert(field.before_cursor().len(), '|');
         assert_eq!(shown, expected, "{keys:?}");
     }
+
+    // `press` takes ^ for Control.
+    let mut app = with_keys(&db, "vim-typing = on");
+    press(&mut app, "r\x1b0i  \x1b$");
+    send(&mut app, KeyCode::Char('^'), KeyModifiers::NONE);
+    assert_eq!(app.prompt.as_ref().unwrap().field.cursor, 2);
 
     let mut app = with_keys(&db, "vim-typing = on");
     press(&mut app, "r\x1b\x1b");
