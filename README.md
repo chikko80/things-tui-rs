@@ -44,7 +44,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `O` | New heading at the top of the current project |
 | `i` | Rename |
 | `enter` | Open a project, or rename a to-do |
-| `space` / `X` | Done (again to reopen) / cancel |
+| `space` or `x` / `X` | Done (again to reopen) / cancel |
 | `yy` | Duplicate |
 | `dd` | Delete: move to the Things Trash. A heading is deleted for good, but its to-dos stay: they go to the heading above; it asks first unless the heading is empty |
 | `p` / `P` | Paste the to-do you deleted last below / above the cursor, also in another list. It comes back out of the Trash with everything in it |

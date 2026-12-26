@@ -100,16 +100,18 @@ fn an_unknown_second_key_only_cancels() {
 }
 
 #[test]
-fn space_completes_and_reopens() {
+fn space_and_x_complete_and_reopen() {
     let db = Db::new();
-    let mut app = app(&db);
-    press(&mut app, " ");
-    assert_eq!(only_url(&app), update("BRIEF", "completed=true"));
-    assert_eq!(app.selected().unwrap().status, Status::Completed);
-    app.outbox.clear();
-    press(&mut app, " ");
-    assert_eq!(only_url(&app), update("BRIEF", "completed=false"));
-    assert_eq!(app.selected().unwrap().status, Status::Open);
+    for key in [" ", "x"] {
+        let mut app = app(&db);
+        press(&mut app, key);
+        assert_eq!(only_url(&app), update("BRIEF", "completed=true"));
+        assert_eq!(app.selected().unwrap().status, Status::Completed);
+        app.outbox.clear();
+        press(&mut app, key);
+        assert_eq!(only_url(&app), update("BRIEF", "completed=false"));
+        assert_eq!(app.selected().unwrap().status, Status::Open);
+    }
 }
 
 #[test]

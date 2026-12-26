@@ -111,7 +111,7 @@ pub const COMMANDS: &[Command] = &[
     ("new", "o n", "new", New),
     ("new-heading", "O", "new heading", NewHeading),
     ("rename", "i", "rename", Rename),
-    ("done", "space", "done", Complete),
+    ("done", "space x", "done", Complete),
     ("cancel", "X", "cancel", Cancel),
     ("duplicate", "yy", "duplicate", Duplicate),
     ("delete", "dd", "delete (to Trash)", Delete),
