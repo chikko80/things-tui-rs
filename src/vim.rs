@@ -9,8 +9,8 @@ use crate::app::Field;
 pub struct Vim {
     /// Keys are commands instead of text.
     pub normal: bool,
-    /// `d` or `c`, waiting for what to delete.
-    operator: Option<char>,
+    /// `d` or `c`, waiting for what to delete, and whether `i` came after it.
+    operator: Option<(char, bool)>,
     /// The texts and cursors before each change, the latest last.
     undos: Vec<(String, usize)>,
 }
@@ -56,8 +56,14 @@ impl Vim {
         };
         let end = field.text.chars().count();
         match (self.operator.take(), key) {
-            (Some(operator), key) => self.operate(field, operator, key),
-            (None, 'd' | 'c') => self.operator = Some(key),
+            (Some((operator, false)), 'i') => self.operator = Some((operator, true)),
+            (Some((operator, true)), 'w') => {
+                let from = run_start(&field.text, field.cursor);
+                self.remove(field, operator, from, run_end(&field.text, field.cursor));
+            }
+            (Some((_, true)), _) => {}
+            (Some((operator, false)), key) => self.operate(field, operator, key),
+            (None, 'd' | 'c') => self.operator = Some((key, false)),
             (None, 'x') => self.operate(field, 'd', 'l'),
             (None, 'D') => self.operate(field, 'd', '$'),
             (None, 'C') => self.operate(field, 'c', '$'),
@@ -102,6 +108,10 @@ impl Vim {
                 None => return,
             },
         };
+        self.remove(field, operator, from, to);
+    }
+
+    fn remove(&mut self, field: &mut Field, operator: char, from: usize, to: usize) {
         self.save(field);
         field.delete(from, to);
         self.normal = operator != 'c';
@@ -124,6 +134,13 @@ fn kind(c: char) -> u8 {
         c if c.is_alphanumeric() || c == '_' => 1,
         _ => 2,
     }
+}
+
+/// The start of the characters of the same kind as the one at `at`.
+fn run_start(text: &str, at: usize) -> usize {
+    let kinds: Vec<u8> = text.chars().take(at + 1).map(kind).collect();
+    let other = kinds.iter().rposition(|k| Some(k) != kinds.last());
+    other.map_or(0, |n| n + 1)
 }
 
 /// The end of the characters of the same kind as the one at `at`.
