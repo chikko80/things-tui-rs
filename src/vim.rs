@@ -1,5 +1,7 @@
 //! A small set of vim keys for a line of text being typed.
 
+use std::ops::Range;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::Field;
@@ -9,10 +11,14 @@ use crate::app::Field;
 pub struct Vim {
     /// Keys are commands instead of text.
     pub normal: bool,
-    /// `d` or `c`, waiting for what to delete, and whether `i` came after it.
-    operator: Option<(char, bool)>,
+    /// The start of a command that needs more keys, like `d` or `ci`.
+    pending: Vec<char>,
+    /// The last `f`, `t`, `F` or `T` and its character, for `;` and `,`.
+    jump: Option<(char, char)>,
     /// The texts and cursors before each change, the latest last.
     undos: Vec<(String, usize)>,
+    /// The same for what was undone.
+    redos: Vec<(String, usize)>,
 }
 
 impl Vim {
@@ -25,12 +31,13 @@ impl Vim {
     /// Remember the text, before changing it.
     pub fn save(&mut self, field: &Field) {
         self.undos.push((field.text.clone(), field.cursor));
+        self.redos.clear();
     }
 
     /// Escape: returns true if there is nothing left to leave but the field.
     pub fn escape(&mut self, field: &mut Field) -> bool {
         if self.normal {
-            return self.operator.take().is_none();
+            return std::mem::take(&mut self.pending).is_empty();
         }
         self.normal = true;
         field.cursor = field.cursor.saturating_sub(1);
@@ -39,14 +46,13 @@ impl Vim {
 
     /// A key in normal mode.
     pub fn key(&mut self, field: &mut Field, key: KeyEvent) {
-        if key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
-            return;
-        }
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        let started = !self.pending.is_empty();
         let key = match key.code {
+            KeyCode::Char('r') if control => return self.redo(field),
+            _ if control || key.modifiers.contains(KeyModifiers::ALT) => return,
             KeyCode::Char(c) => c,
+            _ if started => return self.pending.clear(),
             KeyCode::Left | KeyCode::Backspace => 'h',
             KeyCode::Right => 'l',
             KeyCode::Home => '0',
@@ -54,33 +60,55 @@ impl Vim {
             KeyCode::Delete => 'x',
             _ => return,
         };
-        let end = field.text.chars().count();
-        match (self.operator.take(), key) {
-            (Some((operator, false)), 'i') => self.operator = Some((operator, true)),
-            (Some((operator, true)), 'w') => {
-                let from = run_start(&field.text, field.cursor);
-                self.remove(field, operator, from, run_end(&field.text, field.cursor));
-            }
-            (Some((_, true)), _) => {}
-            (Some((operator, false)), key) => self.operate(field, operator, key),
-            (None, 'd' | 'c') => self.operator = Some((key, false)),
-            (None, 'x') => self.operate(field, 'd', 'l'),
-            (None, 'D') => self.operate(field, 'd', '$'),
-            (None, 'C') => self.operate(field, 'c', '$'),
-            (None, 'i') => self.insert(field, field.cursor),
-            (None, 'a') => self.insert(field, (field.cursor + 1).min(end)),
-            (None, 'I') => self.insert(field, 0),
-            (None, 'A') => self.insert(field, end),
-            (None, 'u') => self.undo(field),
-            (None, key) => {
-                if let Some(to) = motion(field, key) {
-                    field.cursor = to;
-                }
-            }
+        self.pending.push(key);
+        let keys = std::mem::take(&mut self.pending);
+        if !self.command(field, &keys) {
+            self.pending = keys;
         }
         if self.normal {
             self.stay_on_text(field);
         }
+    }
+
+    /// Returns false if the command isn't complete yet.
+    fn command(&mut self, field: &mut Field, keys: &[char]) -> bool {
+        let (at, end) = (field.cursor, field.text.chars().count());
+        match *keys {
+            ['d' | 'c' | 'r' | 'f' | 't' | 'F' | 'T']
+            | ['d' | 'c', 'i' | 'a' | 'f' | 't' | 'F' | 'T'] => return false,
+            ['x'] => self.operate(field, 'd', &['l']),
+            ['X'] => self.operate(field, 'd', &['h']),
+            ['s'] => self.operate(field, 'c', &['l']),
+            ['S'] => self.operate(field, 'c', &['c']),
+            ['D'] => self.operate(field, 'd', &['$']),
+            ['C'] => self.operate(field, 'c', &['$']),
+            ['i'] => self.insert(field, at),
+            ['a'] => self.insert(field, (at + 1).min(end)),
+            ['I'] => {
+                let (start, _) = self.motion(field, &['^']).unwrap_or_default();
+                self.insert(field, start);
+            }
+            ['A'] => self.insert(field, end),
+            ['u'] => self.undo(field),
+            ['r', new] => {
+                if self.replace(field, |_| new.into()) {
+                    field.cursor = at;
+                }
+            }
+            ['~'] => {
+                self.replace(field, |c| match c.is_uppercase() {
+                    true => c.to_lowercase().collect(),
+                    false => c.to_uppercase().collect(),
+                });
+            }
+            [operator @ ('d' | 'c'), ref over @ ..] => self.operate(field, operator, over),
+            _ => {
+                if let Some((to, _)) = self.motion(field, keys) {
+                    field.cursor = to;
+                }
+            }
+        }
+        true
     }
 
     /// In normal mode the cursor is on a character, not behind the last one.
@@ -95,34 +123,104 @@ impl Vim {
         self.normal = false;
     }
 
-    fn operate(&mut self, field: &mut Field, operator: char, key: char) {
-        let at = field.cursor;
-        let (from, to) = match key {
-            _ if key == operator => (0, field.text.chars().count()),
-            // Leaves the space after the word, also in vim.
-            'w' if operator == 'c' => (at, run_end(&field.text, at)),
-            _ => match motion(field, key) {
-                Some(to) if to < at => (to, at),
-                Some(to) if key == 'e' => (at, to + 1),
-                Some(to) => (at, to),
-                None => return,
-            },
+    /// Change the character at the cursor, and go to the next one.
+    fn replace(&mut self, field: &mut Field, new: impl Fn(char) -> String) -> bool {
+        let Some(old) = field.text.chars().nth(field.cursor) else {
+            return false;
         };
-        self.remove(field, operator, from, to);
+        self.save(field);
+        field.delete(field.cursor, field.cursor + 1);
+        field.insert(&new(old));
+        true
     }
 
-    fn remove(&mut self, field: &mut Field, operator: char, from: usize, to: usize) {
-        self.save(field);
-        field.delete(from, to);
-        self.normal = operator != 'c';
+    /// Delete (`d`) or change (`c`) what the keys go over.
+    fn operate(&mut self, field: &mut Field, operator: char, keys: &[char]) {
+        let at = field.cursor;
+        let text: Vec<char> = field.text.chars().collect();
+        let range = match *keys {
+            [key] if key == operator => Some(0..text.len()),
+            // Leaves the space after the word, also in vim.
+            ['w'] if operator == 'c' => Some(at..run(&text, at).end),
+            [around @ ('i' | 'a'), object] => object_at(&text, at, object, around == 'a'),
+            _ => self.motion(field, keys).map(|(to, inclusive)| {
+                if to < at {
+                    to..at
+                } else {
+                    at..to + usize::from(inclusive)
+                }
+            }),
+        };
+        if let Some(range) = range {
+            self.save(field);
+            field.delete(range.start, range.end);
+            self.normal = operator != 'c';
+        }
+    }
+
+    /// Where keys move the cursor to, and whether `d` takes what is there too.
+    fn motion(&mut self, field: &Field, keys: &[char]) -> Option<(usize, bool)> {
+        let text: Vec<char> = field.text.chars().collect();
+        let (at, end) = (field.cursor, text.len());
+        let spaces = |from: usize| match text.get(from) {
+            Some(c) if c.is_whitespace() => run(&text, from).end,
+            _ => from,
+        };
+        let to = match *keys {
+            ['h'] => at.saturating_sub(1),
+            ['l'] => (at + 1).min(end),
+            ['0'] => 0,
+            ['^'] => spaces(0),
+            ['$'] => end,
+            ['w'] => spaces(run(&text, at).end),
+            ['e'] => {
+                let word = run(&text, spaces((at + 1).min(end)));
+                return Some((word.end.saturating_sub(1), true));
+            }
+            ['b'] if at == 0 => return None,
+            ['b'] => {
+                let word = text[..at].iter().rposition(|c| !c.is_whitespace());
+                word.map_or(0, |n| run(&text, n).start)
+            }
+            [how @ ('f' | 't' | 'F' | 'T'), to] => {
+                self.jump = Some((how, to));
+                return jump(&text, at, how, to, false);
+            }
+            [';'] => {
+                return self
+                    .jump
+                    .and_then(|(how, to)| jump(&text, at, how, to, true));
+            }
+            [','] => {
+                let (how, to) = self.jump?;
+                let back = match how.is_lowercase() {
+                    true => how.to_ascii_uppercase(),
+                    false => how.to_ascii_lowercase(),
+                };
+                return jump(&text, at, back, to, true);
+            }
+            _ => return None,
+        };
+        Some((to, false))
     }
 
     fn undo(&mut self, field: &mut Field) {
-        while let Some((text, cursor)) = self.undos.pop() {
-            if text != field.text {
-                (field.text, field.cursor) = (text, cursor);
-                return;
-            }
+        go_back(field, &mut self.undos, &mut self.redos);
+    }
+
+    fn redo(&mut self, field: &mut Field) {
+        self.pending.clear();
+        go_back(field, &mut self.redos, &mut self.undos);
+    }
+}
+
+/// Take the last text that is different, and keep the current one in `other`.
+fn go_back(field: &mut Field, from: &mut Vec<(String, usize)>, other: &mut Vec<(String, usize)>) {
+    while let Some((text, cursor)) = from.pop() {
+        if text != field.text {
+            other.push((std::mem::replace(&mut field.text, text), field.cursor));
+            field.cursor = cursor;
+            return;
         }
     }
 }
@@ -136,44 +234,104 @@ fn kind(c: char) -> u8 {
     }
 }
 
-/// The start of the characters of the same kind as the one at `at`.
-fn run_start(text: &str, at: usize) -> usize {
-    let kinds: Vec<u8> = text.chars().take(at + 1).map(kind).collect();
-    let other = kinds.iter().rposition(|k| Some(k) != kinds.last());
-    other.map_or(0, |n| n + 1)
-}
-
-/// The end of the characters of the same kind as the one at `at`.
-fn run_end(text: &str, at: usize) -> usize {
-    let mut kinds = text.chars().skip(at).map(kind).peekable();
-    let first = kinds.peek().copied();
-    at + kinds.take_while(|k| Some(*k) == first).count()
-}
-
-/// Where a key moves the cursor to.
-fn motion(field: &Field, key: char) -> Option<usize> {
-    let kinds: Vec<u8> = field.text.chars().map(kind).collect();
-    let (at, end) = (field.cursor, kinds.len());
-    let spaces = |from: usize| {
-        from + kinds[from.min(end)..]
-            .iter()
-            .take_while(|k| **k == 0)
-            .count()
+/// The characters around `at` of the same kind as the one there.
+fn run(text: &[char], at: usize) -> Range<usize> {
+    let Some(this) = text.get(at).copied().map(kind) else {
+        return at..at;
     };
-    Some(match key {
-        'h' => at.saturating_sub(1),
-        'l' => (at + 1).min(end),
-        '0' => 0,
-        '^' => spaces(0),
-        '$' => end,
-        'w' if at < end && kinds[at] == 0 => spaces(at),
-        'w' => spaces(run_end(&field.text, at)),
-        'e' => run_end(&field.text, spaces((at + 1).min(end))).saturating_sub(1),
-        'b' => {
-            let word = kinds[..at].iter().rposition(|k| *k != 0).unwrap_or(0);
-            let other = kinds[..word].iter().rposition(|k| *k != kinds[word]);
-            other.map_or(0, |n| n + 1)
-        }
-        _ => return None,
+    let before = text[..at].iter().rposition(|c| kind(*c) != this);
+    let after = text[at..].iter().position(|c| kind(*c) != this);
+    before.map_or(0, |n| n + 1)..after.map_or(text.len(), |n| at + n)
+}
+
+/// `f` and `F` go to the next or previous `c`, `t` and `T` stop right before
+/// it. When those are done `again`, they don't stay at the same one.
+fn jump(text: &[char], at: usize, how: char, c: char, again: bool) -> Option<(usize, bool)> {
+    let skip = usize::from(again && matches!(how, 't' | 'T'));
+    let next = || {
+        let from = at + 1 + skip;
+        let n = text.get(from..)?.iter().position(|t| *t == c)?;
+        Some(from + n)
+    };
+    let previous = || {
+        let before = text.get(..at.checked_sub(skip)?)?;
+        before.iter().rposition(|t| *t == c)
+    };
+    Some(match how {
+        'f' => (next()?, true),
+        't' => (next()? - 1, true),
+        'F' => (previous()?, false),
+        _ => (previous()? + 1, false),
     })
+}
+
+/// What `iw`, `a"`, `i(` and so on stand for.
+fn object_at(text: &[char], at: usize, object: char, around: bool) -> Option<Range<usize>> {
+    let brackets = |open, close| {
+        let (from, to) = brackets_at(text, at, open, close)?;
+        Some(if around { from..to + 1 } else { from + 1..to })
+    };
+    match object {
+        'w' => {
+            let word = run(text, at);
+            if !around {
+                Some(word)
+            } else if text.get(at).is_some_and(|c| c.is_whitespace()) {
+                Some(word.start..run(text, word.end).end)
+            } else {
+                Some(with_space(text, word))
+            }
+        }
+        '"' | '\'' | '`' => {
+            let quotes: Vec<usize> = (0..text.len()).filter(|n| text[*n] == object).collect();
+            // The ones around the cursor, or else the next ones.
+            let pair = quotes.chunks_exact(2).find(|pair| pair[1] >= at)?;
+            Some(match around {
+                true => with_space(text, pair[0]..pair[1] + 1),
+                false => pair[0] + 1..pair[1],
+            })
+        }
+        '(' | ')' | 'b' => brackets('(', ')'),
+        '[' | ']' => brackets('[', ']'),
+        '{' | '}' | 'B' => brackets('{', '}'),
+        '<' | '>' => brackets('<', '>'),
+        _ => None,
+    }
+}
+
+/// With the space after it, or else the one before it.
+fn with_space(text: &[char], range: Range<usize>) -> Range<usize> {
+    let space = |n: usize| text.get(n).is_some_and(|c| c.is_whitespace());
+    if space(range.end) {
+        range.start..run(text, range.end).end
+    } else if range.start > 0 && space(range.start - 1) {
+        run(text, range.start - 1).start..range.end
+    } else {
+        range
+    }
+}
+
+/// The innermost brackets around `at`, or at it, or else the next ones.
+fn brackets_at(text: &[char], at: usize, open: char, close: char) -> Option<(usize, usize)> {
+    let mut inside = 0;
+    let from = (0..text.len().min(at + 1)).rev().find(|n| {
+        if text[*n] == close && *n != at {
+            inside += 1;
+        } else if text[*n] == open {
+            inside -= 1;
+        }
+        inside < 0
+    });
+    let next = || (at..text.len()).find(|n| text[*n] == open);
+    let from = from.or_else(next)?;
+    let mut inside = 0;
+    let to = (from..text.len()).find(|n| {
+        if text[*n] == open {
+            inside += 1;
+        } else if text[*n] == close {
+            inside -= 1;
+        }
+        inside == 0
+    })?;
+    Some((from, to))
 }

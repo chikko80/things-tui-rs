@@ -1647,6 +1647,8 @@ fn vim_keys_edit_text() {
         ("\x1b0iRe", "Re|Write brief"),
         ("\x1b0aa", "Wa|rite brief"),
         ("\x1bbIRe", "Re|Write brief"),
+        ("\x1b0i  \x1bA!\x1bIRe", "  Re|Write brief!"),
+        ("\x1b0cbx", "|rite brief"),
         ("\x1b0A!", "Write brief!|"),
         ("\x1b0d\x1bw", "Write |brief"), // esc drops the d
         ("\x1b0dzw", "Write |brief"),
@@ -1666,7 +1668,67 @@ fn vim_keys_edit_text() {
         assert_eq!(shown, expected, "{keys:?}");
     }
 
-    // `press` takes ^ for Control.
+    let text = r#"Buy "a (b [c]) d" now, ok"#;
+    for (keys, expected) in [
+        ("0sM", r#"M|uy "a (b [c]) d" now, ok"#),
+        ("STea", "Tea|"),
+        ("0rM", r#"|Muy "a (b [c]) d" now, ok"#),
+        ("r!", r#"Buy "a (b [c]) d" now, o|!"#),
+        ("0r\x1bx", r#"|uy "a (b [c]) d" now, ok"#), // esc drops the r
+        ("X", r#"Buy "a (b [c]) d" now, |k"#),
+        ("0X", r#"|Buy "a (b [c]) d" now, ok"#),
+        ("0f(", r#"Buy "a |(b [c]) d" now, ok"#),
+        ("0t(", r#"Buy "a| (b [c]) d" now, ok"#),
+        ("F(", r#"Buy "a |(b [c]) d" now, ok"#),
+        ("T(", r#"Buy "a (|b [c]) d" now, ok"#),
+        ("0fz", r#"|Buy "a (b [c]) d" now, ok"#),
+        ("0f ;", r#"Buy "a| (b [c]) d" now, ok"#),
+        ("0f ;;,", r#"Buy "a| (b [c]) d" now, ok"#),
+        ("0t ;", r#"Buy "|a (b [c]) d" now, ok"#),
+        ("F ;", r#"Buy "a (b [c]) d"| now, ok"#),
+        ("T ;", r#"Buy "a (b [c]) d" |now, ok"#),
+        ("0dt(", r#"|(b [c]) d" now, ok"#),
+        ("0df(", r#"|b [c]) d" now, ok"#),
+        ("0cf\"My ", r#"My |a (b [c]) d" now, ok"#),
+        ("dF,", r#"Buy "a (b [c]) d" now|k"#),
+        ("0f d;", r#"Buy|(b [c]) d" now, ok"#),
+        ("0daw", r#"|"a (b [c]) d" now, ok"#),
+        ("daw", r#"Buy "a (b [c]) d" now|,"#),
+        ("0cawSell", r#"Sell|"a (b [c]) d" now, ok"#),
+        ("0ci\"x", r#"Buy "x|" now, ok"#), // jumps ahead to the quotes
+        ("0fcci\"x", r#"Buy "x|" now, ok"#),
+        ("0da\"", r#"Buy |now, ok"#),
+        ("ci\"", r#"Buy "a (b [c]) d" now, o|k"#), // none here
+        ("0fcci(x", r#"Buy "a (x|) d" now, ok"#),
+        ("0fcci[x", r#"Buy "a (b [x|]) d" now, ok"#),
+        ("0fcdab", r#"Buy "a | d" now, ok"#),
+        ("0f)di(", r#"Buy "a (|) d" now, ok"#),
+        ("0ci(x", r#"Buy "a (x|) d" now, ok"#), // and to brackets
+        ("0f(dib", r#"Buy "a (|) d" now, ok"#),
+        ("0f]lci)x", r#"Buy "a (x|) d" now, ok"#),
+        ("0fddi(", r#"Buy "a (b [c]) |d" now, ok"#),
+        ("0dwdwuu^r", r#"|"a (b [c]) d" now, ok"#),
+        ("0dwu^r^r", r#"|"a (b [c]) d" now, ok"#),
+        ("0dwuxu^r^r", r#"|uy "a (b [c]) d" now, ok"#),
+    ] {
+        let mut app = with_keys(&db, "vim-typing = on");
+        press(&mut app, "r\x1bS");
+        app.handle(Event::Paste(text.into()));
+        press(&mut app, &format!("\x1b{keys}"));
+        let field = &app.prompt.as_ref().expect(keys).field;
+        let mut shown = field.text.clone();
+        shown.insert(field.before_cursor().len(), '|');
+        assert_eq!(shown, expected, "{keys:?}");
+    }
+
+    // `press` takes ~ for Alt and ^ for Control.
+    let mut app = with_keys(&db, "vim-typing = on");
+    press(&mut app, "r\x1b0");
+    for _ in 0..2 {
+        send(&mut app, KeyCode::Char('~'), KeyModifiers::NONE);
+    }
+    let field = &app.prompt.as_ref().unwrap().field;
+    assert_eq!((field.text.as_str(), field.cursor), ("wRite brief", 2));
     let mut app = with_keys(&db, "vim-typing = on");
     press(&mut app, "r\x1b0i  \x1b$");
     send(&mut app, KeyCode::Char('^'), KeyModifiers::NONE);

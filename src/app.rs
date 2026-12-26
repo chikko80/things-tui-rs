@@ -137,7 +137,7 @@ impl Field {
         &self.text[..self.byte(self.cursor)]
     }
 
-    fn insert(&mut self, text: &str) {
+    pub fn insert(&mut self, text: &str) {
         let clean: String = text
             .chars()
             .map(|c| if c == '\n' || c == '\t' { ' ' } else { c })
