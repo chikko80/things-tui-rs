@@ -261,6 +261,12 @@ fn draw_list(buffer: &mut Buffer, app: &mut App, area: Rect) {
                     put(buffer, area, title_x, y, heading);
                     continue;
                 }
+                if item.is_divider() {
+                    let width = area.width.saturating_sub(8) as usize;
+                    let line = Span::styled("─".repeat(width), Style::new().fg(FAINT));
+                    put(buffer, area, title_x, y, vec![line]);
+                    continue;
+                }
                 let title = style::truncate(style::row_title(item), title_width);
                 put(buffer, area, title_x, y, title);
                 if place_width > 0 && !in_project {

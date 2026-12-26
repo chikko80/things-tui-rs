@@ -284,3 +284,27 @@ fn headings_show_how_many_to_dos_they_have() {
     line(&lines, "▸ Prep (1)");
     assert!(!line(&lines, "Last (0)").contains("▸"));
 }
+
+#[test]
+fn an_empty_to_do_is_a_line() {
+    let db = Db::new();
+    db.run("UPDATE TMTask SET title = '' WHERE uuid = 'VENUE'", []);
+    let mut app = app(&db);
+    let lines = screen(&mut app, 110, 24);
+    let divider = line(&lines, "──────────");
+    assert!(!divider.contains('☐'));
+    assert!(!lines.iter().any(|l| l.contains("(untitled)  ")));
+    // It is still a to-do: the cursor stops there.
+    press(&mut app, "j");
+    assert_eq!(common::selected(&app), "VENUE");
+
+    // With something in it, it has to look like a to-do.
+    db.run(
+        "UPDATE TMTask SET notes = 'Call them' WHERE uuid = 'VENUE'",
+        [],
+    );
+    let mut app = common::app(&db);
+    let lines = screen(&mut app, 110, 24);
+    assert!(line(&lines, "(untitled)").contains("☐  (untitled) ✎"));
+    assert!(!lines.iter().any(|l| l.contains("──────────")));
+}

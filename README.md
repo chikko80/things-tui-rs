@@ -72,6 +72,8 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 
 Folded areas and headings stay folded after a restart. They are kept in `~/Library/Application Support/things-tui-rs/folded-areas`.
 
+An open to-do without a title is shown as a line, to split up a list. If it has notes, a checklist, tags or a deadline, it shows as "(untitled)" instead.
+
 ### Your own keys
 
 Put the keys you want to change in `~/.config/things-tui-rs/keys.conf`; everything else keeps its default. For example:

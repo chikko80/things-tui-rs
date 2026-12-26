@@ -78,6 +78,18 @@ pub struct Item {
 }
 
 impl Item {
+    /// An open to-do with nothing in it, which people use as a line between others.
+    pub fn is_divider(&self) -> bool {
+        self.kind == Kind::Todo
+            && self.status == Status::Open
+            && self.title.trim().is_empty()
+            && self.notes.is_empty()
+            && self.checklist.is_empty()
+            && self.tags.is_empty()
+            && self.deadline.is_none()
+            && !self.template
+    }
+
     /// The project it belongs to, directly or through its heading.
     pub fn project_uuid(&self) -> Option<&str> {
         self.project
