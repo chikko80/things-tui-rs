@@ -1443,12 +1443,11 @@ impl App {
         };
         together
             && item.kind == other.kind
-            && other.status == Status::Open
             && (!edits::is_new(&other.uuid) || edits::is_copy(&other.uuid))
     }
 
-    /// How to put a pasted to-do next to the selected one, if Things lets them
-    /// be neighbours. On a heading, it goes to the top of what is under it.
+    /// How to put a pasted to-do next to the selected one, or as close to it as
+    /// Things allows. On a heading, it goes to the top of what is under it.
     fn beside_cursor(&self, item: &Item, side: i32) -> Option<Order> {
         let list = self.current.sortable()?;
         let today = self.current == Key::Builtin(Builtin::Today);
@@ -1464,10 +1463,15 @@ impl App {
         };
         let (at, before) = match selected.kind {
             Kind::Heading if !order.is_empty() => (0, true),
-            _ => {
+            _ if fits(&selected) => {
                 let at = order.iter().position(|i| i.uuid == selected.uuid)?;
                 (at, side < 0)
             }
+            _ => match self.items().take(self.cursor).filter(fits).count() {
+                0 if order.is_empty() => return None,
+                0 => (0, true),
+                above => (above - 1, false),
+            },
         };
         let write = Write::Reorder {
             items: vec![writes::entry(item)],

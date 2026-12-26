@@ -1535,3 +1535,30 @@ fn a_copied_project_is_left_to_things() {
     press(&mut app, "p");
     assert!(only_url(&app).starts_with("things:///update-project?id=PROJ-LAUNCH&duplicate=true"));
 }
+
+#[test]
+fn a_copy_never_jumps_to_the_top() {
+    let db = Db::new();
+    // Below a done to-do.
+    let mut app = app(&db);
+    press(&mut app, "yyjj p");
+    assert_eq!(shown(&app), ["BRIEF", "VENUE", "MILK", "copy:1", "MUM"]);
+    let after = |app: &App| match app.outbox.last() {
+        Some(Write::Reorder {
+            before: false,
+            neighbour,
+            ..
+        }) => neighbour.1.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(after(&app), "MILK");
+
+    // Things keeps projects together, so it goes below the last of its own.
+    db.run("UPDATE TMSettings SET groupTodayByParent = 1", []);
+    let mut app = common::app(&db);
+    let shown = |app: &App| app.items().map(|i| i.uuid.clone()).collect::<Vec<_>>();
+    assert_eq!(shown(&app), ["BRIEF", "VENUE", "MILK", "MUM"]);
+    press(&mut app, "yyjjp");
+    assert_eq!(shown(&app), ["BRIEF", "VENUE", "copy:1", "MILK", "MUM"]);
+    assert_eq!(after(&app), "VENUE");
+}
