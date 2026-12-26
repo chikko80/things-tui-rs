@@ -147,6 +147,8 @@ fn motion(field: &Field, key: char) -> Option<usize> {
         'h' => at.saturating_sub(1),
         'l' => (at + 1).min(end),
         '0' => 0,
+        // Vim goes to the first word with ^. # has no use in one line, and is easy to mix up.
+        '^' | '#' => spaces(0),
         '$' => end,
         'w' if at < end && kinds[at] == 0 => spaces(at),
         'w' => spaces(run_end(&field.text, at)),

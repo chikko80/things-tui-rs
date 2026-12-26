@@ -84,9 +84,11 @@ fn rank(words: &[String], name: &str, rest: impl FnOnce() -> String) -> Option<u
     words.iter().all(anywhere).then_some(3)
 }
 
+/// Tags are shown with a #, but don't have one.
 fn words(query: &str) -> Vec<String> {
     let lower = query.to_lowercase();
-    lower.split_whitespace().map(String::from).collect()
+    let words = lower.split_whitespace().map(|w| w.trim_start_matches('#'));
+    words.filter(|w| !w.is_empty()).map(String::from).collect()
 }
 
 fn rank_item(words: &[String], item: &Item, snapshot: &Snapshot) -> Option<u8> {

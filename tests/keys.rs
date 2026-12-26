@@ -1617,6 +1617,9 @@ fn vim_keys_edit_text() {
         ("\x1b", "Write brie|f"),
         ("\x1bhh", "Write br|ief"),
         ("\x1b0", "|Write brief"),
+        ("\x1b#", "|Write brief"),
+        ("\x1bd#", "|f"),
+        ("\x1b0i  \x1b$#", "  |Write brief"),
         ("\x1b0w", "Write |brief"),
         ("\x1b0ww", "Write brie|f"),
         ("\x1b0e", "Writ|e brief"),
@@ -1669,4 +1672,12 @@ fn vim_keys_edit_text() {
     assert!(Keymap::parse("vim-typing = yes").is_err());
     assert!(!Keymap::default().vim);
     assert!(Keymap::parse(&keys::defaults()).is_ok());
+}
+
+#[test]
+fn quick_find_knows_tags_with_their_sign() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "/#errand\n");
+    assert_eq!(selected(&app), "MILK");
 }
