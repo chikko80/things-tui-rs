@@ -37,7 +37,7 @@ fn today_looks_like_the_original() {
 }
 
 #[test]
-fn sequences_and_prompts_use_the_bottom_line() {
+fn sequences_use_the_bottom_line_and_prompts_the_middle() {
     let db = Db::new();
     let mut app = app(&db);
     press(&mut app, "s");
@@ -48,8 +48,16 @@ fn sequences_and_prompts_use_the_bottom_line() {
     );
     press(&mut app, "d");
     let lines = screen(&mut app, 110, 24);
-    assert_eq!(lines[21], " When should 'Write brief' happen?");
-    assert!(lines[22].starts_with(" › today, tmw"));
+    println!("{}", lines.join("\n"));
+    assert_eq!(
+        column(line(&lines, "When should 'Write brief'"), "When"),
+        13
+    );
+    assert_eq!(column(&lines[13], "today, tmw"), 13);
+    assert!(lines[13].ends_with("tmw@10:00"), "the whole hint fits");
+    assert_eq!(lines[22], " ›");
+    press(&mut app, "tmw");
+    assert!(screen(&mut app, 110, 24)[13].ends_with("   tmw"));
 }
 
 #[test]

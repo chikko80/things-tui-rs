@@ -8,7 +8,9 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Clear, Paragraph, Widget, Wrap};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, Confirm, Field, Focus, Key, Level, ListRow, MovePicker, Popup, Toast};
+use crate::app::{
+    App, Confirm, Field, Focus, Key, Level, ListRow, MovePicker, Popup, Prompt, Toast,
+};
 use crate::finder::Finder;
 use crate::keys;
 use crate::model::Kind;
@@ -22,7 +24,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     frame.render_widget(Block::new().style(Style::new().bg(BG).fg(FG)), screen);
     let [panes, command, footer] = Layout::vertical([
         Constraint::Min(0),
-        Constraint::Length(if app.prompt.is_some() { 2 } else { 1 }),
+        Constraint::Length(1),
         Constraint::Length(1),
     ])
     .areas(screen);
@@ -39,6 +41,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.popup.is_some() {
         dim(frame.buffer_mut(), screen);
         draw_popup(frame, app, screen);
+    }
+    if let Some(prompt) = &app.prompt {
+        dim(frame.buffer_mut(), screen);
+        draw_prompt(frame, prompt, screen);
     }
     if let Some(toast) = &app.toast {
         draw_toast(frame, toast, panes);
@@ -381,28 +387,14 @@ fn wrapped_height(lines: &[Line], width: u16) -> usize {
 }
 
 fn draw_command(frame: &mut Frame, app: &App, area: Rect) {
-    let x = area.x + 1;
-    let y = area.bottom().saturating_sub(1);
-    let Some(prompt) = &app.prompt else {
-        let mut spans = vec![Span::styled("› ", Style::new().fg(FAINT))];
-        if !app.pending.is_empty() {
-            spans.push(Span::styled(
-                app.keys.hint(&app.pending),
-                Style::new().fg(MUTED),
-            ));
-        }
-        return put(frame.buffer_mut(), area, x, y, spans);
-    };
-    let question = Span::styled(prompt.question.clone(), Style::new().fg(MUTED));
-    put(frame.buffer_mut(), area, x, area.y, vec![question]);
-    let caret = Span::styled("› ", Style::new().fg(AMBER).bold());
-    put(frame.buffer_mut(), area, x, y, vec![caret]);
-    let entry = Rect::new(x + 2, y, area.width.saturating_sub(4), 1);
-    if prompt.field.text.is_empty() {
-        let hint = Span::styled(prompt.placeholder, Style::new().fg(FAINT));
-        put(frame.buffer_mut(), entry, entry.x, y, vec![hint]);
+    let mut spans = vec![Span::styled("› ", Style::new().fg(FAINT))];
+    if !app.pending.is_empty() {
+        spans.push(Span::styled(
+            app.keys.hint(&app.pending),
+            Style::new().fg(MUTED),
+        ));
     }
-    draw_field(frame, &prompt.field, entry);
+    put(frame.buffer_mut(), area, area.x + 1, area.y, spans);
 }
 
 /// The text being typed, scrolled sideways to keep the cursor in view.
@@ -458,6 +450,28 @@ fn panel(frame: &mut Frame, screen: Rect, width: u16, height: u16) -> Rect {
     frame.render_widget(Clear, area);
     frame.render_widget(Block::new().style(Style::new().bg(SIDEBAR).fg(FG)), area);
     area.inner(Margin::new(3, 1))
+}
+
+/// A text field below the heading of a panel, with a hint while it is empty.
+fn draw_entry(frame: &mut Frame, inner: Rect, field: &Field, hint: &'static str) {
+    let entry = Rect {
+        y: inner.y + 2,
+        height: inner.height.saturating_sub(2).min(1),
+        ..inner
+    };
+    if field.text.is_empty() {
+        let hint = Span::styled(hint, Style::new().fg(FAINT));
+        put(frame.buffer_mut(), entry, entry.x, entry.y, vec![hint]);
+    }
+    draw_field(frame, field, entry);
+}
+
+fn draw_prompt(frame: &mut Frame, prompt: &Prompt, screen: Rect) {
+    let inner = panel(frame, screen, 90, 5);
+    let question = Span::styled(prompt.question.clone(), Style::new().fg(MUTED));
+    let question = style::truncate(vec![question], inner.width as usize);
+    put(frame.buffer_mut(), inner, inner.x, inner.y, question);
+    draw_entry(frame, inner, &prompt.field, prompt.placeholder);
 }
 
 fn draw_popup(frame: &mut Frame, app: &mut App, screen: Rect) {
@@ -591,16 +605,7 @@ fn draw_picker(
     selected: usize,
     rows: impl ExactSizeIterator<Item = Spans>,
 ) {
-    let entry = Rect {
-        y: inner.y + 2,
-        height: inner.height.saturating_sub(2).min(1),
-        ..inner
-    };
-    if field.text.is_empty() {
-        let hint = Span::styled(hint, Style::new().fg(FAINT));
-        put(frame.buffer_mut(), entry, entry.x, entry.y, vec![hint]);
-    }
-    draw_field(frame, field, entry);
+    draw_entry(frame, inner, field, hint);
     let list = Rect {
         y: inner.y + 4,
         height: inner.height.saturating_sub(4),
