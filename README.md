@@ -43,7 +43,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `gx` | Show the item in the Things app |
 | `o` / `n` | New to-do in the current list, or under the heading you are at. On an area in the sidebar: new project in it |
 | `O` | New heading at the top of the current project |
-| `i` | Rename |
+| `r` | Rename |
 | `enter` | Open a project, or rename a to-do |
 | `space` or `x` / `X` | Done (again to reopen) / cancel |
 | `yy` | Copy, to paste with `p` as often as you like |

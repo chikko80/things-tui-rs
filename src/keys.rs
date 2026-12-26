@@ -112,7 +112,7 @@ pub const COMMANDS: &[Command] = &[
     ("search", "/", "quick find", Search),
     ("new", "o n", "new", New),
     ("new-heading", "O", "new heading", NewHeading),
-    ("rename", "i", "rename", Rename),
+    ("rename", "r", "rename", Rename),
     ("done", "space x", "done", Complete),
     ("cancel", "X", "cancel", Cancel),
     ("copy", "yy", "copy", Copy),

@@ -181,7 +181,7 @@ fn new_to_dos_go_into_the_current_list() {
 fn renaming_edits_the_old_title() {
     let db = Db::new();
     let mut app = app(&db);
-    press(&mut app, "i");
+    press(&mut app, "r");
     assert_eq!(app.prompt.as_ref().unwrap().field.text, "Write brief");
     press(&mut app, "^wmemo");
     common::send(&mut app, KeyCode::Home, KeyModifiers::NONE);
@@ -246,7 +246,7 @@ fn repeats_cant_be_completed_or_rescheduled() {
         assert_eq!(app.selected().unwrap().status, Status::Open);
     }
     let mut app = app(&db);
-    press(&mut app, "gui!\n");
+    press(&mut app, "gur!\n");
     assert!(only_url(&app).contains("title=Put%20the%20bins%20out%21"));
 }
 
@@ -352,7 +352,7 @@ fn pasted_text_cant_press_keys() {
 #[test]
 fn an_empty_database_is_fine() {
     let mut app = App::new(Default::default());
-    press(&mut app, "jkGgg^d^u iXyymtDsd[.KhjGLl");
+    press(&mut app, "jkGgg^d^u rXyymtDsd[.KhjGLl");
     press(&mut app, "\x1bq");
     assert!(app.quit && app.outbox.is_empty());
 }
@@ -869,7 +869,7 @@ fn a_selection_never_changes_just_one_item() {
     let db = full_inbox();
     let mut app = app(&db);
     press(&mut app, "giVj");
-    for keys in ["dd", " ", "X", "t", "st", "D", "i", "yy", "\n"] {
+    for keys in ["dd", " ", "X", "t", "st", "D", "r", "yy", "\n"] {
         press(&mut app, keys);
         assert!(app.outbox.is_empty() && app.prompt.is_none(), "{keys:?}");
     }
@@ -999,7 +999,7 @@ fn the_cursor_goes_on_headings() {
     assert_eq!(app.open_count(), 2, "headings aren't counted");
     press(&mut app, "j");
     assert_eq!(selected(&app), "HEAD-PREP");
-    for keys in [" ", "X", "st", "i", "m", "\n"] {
+    for keys in [" ", "X", "st", "r", "m", "\n"] {
         press(&mut app, keys);
         assert!(app.outbox.is_empty() && app.prompt.is_none() && app.popup.is_none());
     }
@@ -1186,7 +1186,7 @@ fn u_undoes_each_kind_of_change() {
     for (keys, attribute) in [
         (" ", r#""completed":false"#.to_string()),
         ("X", r#""canceled":false"#.into()),
-        ("i!\n", r#""title":"Write brief""#.into()),
+        ("r!\n", r#""title":"Write brief""#.into()),
         ("dd", r#""trashed":false"#.into()),
         ("D^u+9\n", format!(r#""deadline":"{}""#, date(2))),
         ("sa", format!(r#""when":"{}""#, date(0))),
@@ -1345,7 +1345,7 @@ fn dot_repeats_the_last_change_on_the_current_item() {
 #[test]
 fn dot_doesnt_repeat_what_came_before_a_new_name() {
     let db = Db::new();
-    for keys in ["ddi!\n.", "ddoTea\n."] {
+    for keys in ["ddr!\n.", "ddoTea\n."] {
         let mut app = app(&db);
         press(&mut app, keys);
         assert_eq!(app.outbox.len(), 2, "{keys}");

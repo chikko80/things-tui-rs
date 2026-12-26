@@ -33,7 +33,7 @@ fn today_looks_like_the_original() {
         column(brief, "☐")
     );
     assert!(line(&lines, "☑  Outline").contains("   ☑"));
-    assert!(lines[23].starts_with(" o New  space Done  i Rename"));
+    assert!(lines[23].starts_with(" o New  space Done  r Rename"));
 }
 
 #[test]
@@ -81,7 +81,7 @@ fn your_own_keys_show_up_on_screen() {
     let mut app = app(&db);
     app.keys = Keymap::parse("new = a\ndone =\nfold = zz\nhelp = H").unwrap();
     let footer = screen(&mut app, 110, 24).pop().unwrap();
-    assert!(footer.starts_with(" a New  i Rename"), "{footer}");
+    assert!(footer.starts_with(" a New  r Rename"), "{footer}");
     assert!(footer.contains("s Schedule…  g Go to…"), "{footer}");
     press(&mut app, "z");
     assert!(screen(&mut app, 110, 24)[22].contains("z …  z fold/unfold"));
@@ -153,7 +153,7 @@ fn any_size_draws_in_every_state() {
         "?",
         "K",
         "m",
-        "i",
+        "r",
         "sd",
         "gu ",
         "b",
