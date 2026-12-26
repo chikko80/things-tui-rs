@@ -1580,3 +1580,30 @@ fn ctrl_h_and_l_jump_between_the_columns() {
         assert_eq!(app.current, area);
     }
 }
+
+#[test]
+fn n_on_an_area_in_the_sidebar_adds_a_project() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "gpwork\nhfnBig & new\n");
+    assert_eq!(
+        only_url(&app),
+        "things:///add-project?title=Big%20%26%20new&area-id=AREA-WORK"
+    );
+    assert!(app.folded.is_empty(), "so that you can see it");
+    db.run(
+        "INSERT INTO TMTask (uuid, title, type, area, creationDate) \
+         VALUES ('BIG', 'Big & new', 1, 'AREA-WORK', ?)",
+        [common::hours_ago(0)],
+    );
+    app.set_snapshot(db.load());
+    assert!(app.sources.iter().any(|s| s.label == "Big & new"));
+    press(&mut app, "u");
+    let trash = Write::Trash(Kind::Project, "BIG".into());
+    assert_eq!(app.outbox.last(), Some(&trash));
+
+    // In the list, it is a to-do as before.
+    let mut app = common::app(&db);
+    press(&mut app, "gpwork\nnTea\n");
+    assert!(only_url(&app).starts_with("things:///add?title=Tea"));
+}

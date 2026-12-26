@@ -108,6 +108,7 @@ enum Ask {
     Tags(Item),
     Jump,
     NewHeading { project: String },
+    NewProject { area: String },
 }
 
 /// A line of text being typed.
@@ -2188,6 +2189,11 @@ impl App {
     }
 
     fn new_todo(&mut self) {
+        if let (Focus::Sidebar, Key::Area(uuid)) = (self.focus, &self.current) {
+            let area = uuid.clone();
+            let question = format!("New project in {}", self.label);
+            return self.ask(Ask::NewProject { area }, question, "");
+        }
         if self.current.target().is_none() {
             return self.notify(Level::Warning, "Can't add to this list");
         }
@@ -2238,7 +2244,7 @@ impl App {
             Ask::Tags(_) => Some(Action::Tags),
             Ask::Jump => None,
             // A name fits only one item, and `.` shouldn't do what came before it.
-            Ask::New | Ask::Rename(_) | Ask::NewHeading { .. } => {
+            Ask::New | Ask::Rename(_) | Ask::NewHeading { .. } | Ask::NewProject { .. } => {
                 self.last = None;
                 None
             }
@@ -2297,6 +2303,14 @@ impl App {
                 self.notify(Level::Info, format!("Added heading '{text}'"));
                 let title = text;
                 self.outbox.push(Write::Heading { title, project });
+            }
+            Ask::NewProject { area } => {
+                let step = self.removal(Kind::Project, &text);
+                self.remember(&format!("Added project '{text}'"), step);
+                self.notify(Level::Info, format!("Added project '{text}'"));
+                self.unfold(&area);
+                self.outbox
+                    .push(Write::Url(writes::add_project(&text, &area)));
             }
         }
     }

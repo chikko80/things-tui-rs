@@ -533,6 +533,11 @@ pub fn add_todo(title: &str, target: &Target) -> String {
     url("add", &params)
 }
 
+pub fn add_project(title: &str, area: &str) -> String {
+    let params = [("title", title.into()), ("area-id", area.into())];
+    url("add-project", &params)
+}
+
 pub fn show(id: &str) -> String {
     url("show", &[("id", id.into())])
 }
