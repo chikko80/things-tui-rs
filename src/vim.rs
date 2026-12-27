@@ -6,12 +6,15 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::Field;
 
+/// More than fits in a line, and quick to do.
+const MOST: usize = 9999;
+
 /// Starts out typing, like the field does without this.
 #[derive(Default)]
 pub struct Vim {
     /// Keys are commands instead of text.
     pub normal: bool,
-    /// The start of a command that needs more keys, like `d` or `ci`.
+    /// The start of a command that needs more keys, like `d`, `ci` or `2`.
     pending: Vec<char>,
     /// The last `f`, `t`, `F` or `T` and its character, for `;` and `,`.
     jump: Option<(char, char)>,
@@ -73,15 +76,17 @@ impl Vim {
     /// Returns false if the command isn't complete yet.
     fn command(&mut self, field: &mut Field, keys: &[char]) -> bool {
         let (at, end) = (field.cursor, field.text.chars().count());
-        match *keys {
-            ['d' | 'c' | 'r' | 'f' | 't' | 'F' | 'T']
+        let (count, keys) = counted(keys);
+        match keys[..] {
+            []
+            | ['d' | 'c' | 'r' | 'f' | 't' | 'F' | 'T']
             | ['d' | 'c', 'i' | 'a' | 'f' | 't' | 'F' | 'T'] => return false,
-            ['x'] => self.operate(field, 'd', &['l']),
-            ['X'] => self.operate(field, 'd', &['h']),
-            ['s'] => self.operate(field, 'c', &['l']),
-            ['S'] => self.operate(field, 'c', &['c']),
-            ['D'] => self.operate(field, 'd', &['$']),
-            ['C'] => self.operate(field, 'c', &['$']),
+            ['x'] => self.operate(field, 'd', &['l'], count),
+            ['X'] => self.operate(field, 'd', &['h'], count),
+            ['s'] => self.operate(field, 'c', &['l'], count),
+            ['S'] => self.operate(field, 'c', &['c'], count),
+            ['D'] => self.operate(field, 'd', &['$'], count),
+            ['C'] => self.operate(field, 'c', &['$'], count),
             ['i'] => self.insert(field, at),
             ['a'] => self.insert(field, (at + 1).min(end)),
             ['I'] => {
@@ -89,21 +94,21 @@ impl Vim {
                 self.insert(field, start);
             }
             ['A'] => self.insert(field, end),
-            ['u'] => self.undo(field),
-            ['r', new] => {
-                if self.replace(field, |_| new.into()) {
-                    field.cursor = at;
-                }
+            ['u'] => (0..count).for_each(|_| self.undo(field)),
+            // All or nothing, also in vim.
+            ['r', new] if at + count <= end => {
+                self.replace(field, count, |_| new.into());
+                field.cursor = at + count - 1;
             }
-            ['~'] => {
-                self.replace(field, |c| match c.is_uppercase() {
+            ['~'] if at < end => {
+                self.replace(field, count, |c| match c.is_uppercase() {
                     true => c.to_lowercase().collect(),
                     false => c.to_uppercase().collect(),
                 });
             }
-            [operator @ ('d' | 'c'), ref over @ ..] => self.operate(field, operator, over),
+            [operator @ ('d' | 'c'), ref over @ ..] => self.operate(field, operator, over, count),
             _ => {
-                if let Some((to, _)) = self.motion(field, keys) {
+                if let Some((to, _)) = self.motions(field, &keys, count) {
                     field.cursor = to;
                 }
             }
@@ -123,27 +128,34 @@ impl Vim {
         self.normal = false;
     }
 
-    /// Change the character at the cursor, and go to the next one.
-    fn replace(&mut self, field: &mut Field, new: impl Fn(char) -> String) -> bool {
-        let Some(old) = field.text.chars().nth(field.cursor) else {
-            return false;
-        };
+    /// Change the characters from the cursor on, and go behind them.
+    fn replace(&mut self, field: &mut Field, count: usize, new: impl Fn(char) -> String) {
         self.save(field);
-        field.delete(field.cursor, field.cursor + 1);
-        field.insert(&new(old));
-        true
+        for _ in 0..count {
+            let Some(old) = field.text.chars().nth(field.cursor) else {
+                return;
+            };
+            field.delete(field.cursor, field.cursor + 1);
+            field.insert(&new(old));
+        }
     }
 
     /// Delete (`d`) or change (`c`) what the keys go over.
-    fn operate(&mut self, field: &mut Field, operator: char, keys: &[char]) {
+    fn operate(&mut self, field: &mut Field, operator: char, keys: &[char], count: usize) {
         let at = field.cursor;
         let text: Vec<char> = field.text.chars().collect();
         let range = match *keys {
             [key] if key == operator => Some(0..text.len()),
             // Leaves the space after the word, also in vim.
-            ['w'] if operator == 'c' => Some(at..run(&text, at).end),
-            [around @ ('i' | 'a'), object] => object_at(&text, at, object, around == 'a'),
-            _ => self.motion(field, keys).map(|(to, inclusive)| {
+            ['w'] if operator == 'c' => {
+                let last = match count {
+                    1 => Some((at, false)),
+                    _ => self.motions(field, keys, count - 1),
+                };
+                last.map(|(last, _)| at..run(&text, last).end.max(last))
+            }
+            [around @ ('i' | 'a'), object] => objects_at(&text, at, object, around == 'a', count),
+            _ => self.motions(field, keys, count).map(|(to, inclusive)| {
                 if to < at {
                     to..at
                 } else {
@@ -156,6 +168,27 @@ impl Vim {
             field.delete(range.start, range.end);
             self.normal = operator != 'c';
         }
+    }
+
+    /// Where `motion` leads when done several times.
+    fn motions(&mut self, field: &Field, keys: &[char], count: usize) -> Option<(usize, bool)> {
+        let mut there = field.clone();
+        let mut found = self.motion(&there, keys)?;
+        // `;` doesn't stay in front of the same character, unlike `t`.
+        let (jumps, keys) = match keys {
+            ['f' | 't' | 'F' | 'T', _] => (true, &[';'][..]),
+            _ => (matches!(keys, [';' | ',']), keys),
+        };
+        for _ in 1..count {
+            there.cursor = found.0;
+            match self.motion(&there, keys) {
+                Some(next) if next != found => found = next,
+                // Without enough of the character, it goes nowhere.
+                None if jumps => return None,
+                _ => break,
+            }
+        }
+        Some(found)
     }
 
     /// Where keys move the cursor to, and whether `d` takes what is there too.
@@ -209,8 +242,37 @@ impl Vim {
     }
 
     fn redo(&mut self, field: &mut Field) {
-        self.pending.clear();
-        go_back(field, &mut self.redos, &mut self.undos);
+        let (count, _) = counted(&std::mem::take(&mut self.pending));
+        for _ in 0..count {
+            go_back(field, &mut self.redos, &mut self.undos);
+        }
+    }
+}
+
+/// The numbers before a command and its movement, multiplied, and the keys
+/// without them: `2d3w` is 6 times `dw`.
+fn counted(keys: &[char]) -> (usize, Vec<char>) {
+    let (mut count, mut left, mut rest) = (1, Vec::new(), keys);
+    loop {
+        let digits = match rest {
+            ['0', ..] => 0,
+            _ => rest.iter().take_while(|c| c.is_ascii_digit()).count(),
+        };
+        let (number, after) = rest.split_at(digits);
+        if digits > 0 {
+            let number = number.iter().collect::<String>().parse().unwrap_or(MOST);
+            count = (count * number.min(MOST)).min(MOST);
+        }
+        match after {
+            [operator @ ('d' | 'c'), after @ ..] if left.is_empty() => {
+                left.push(*operator);
+                rest = after;
+            }
+            _ => {
+                left.extend(after);
+                return (count, left);
+            }
+        }
     }
 }
 
@@ -263,6 +325,31 @@ fn jump(text: &[char], at: usize, how: char, c: char, again: bool) -> Option<(us
         'F' => (previous()?, false),
         _ => (previous()? + 1, false),
     })
+}
+
+/// The same as `object_at` for several words. Of the others there is only one.
+fn objects_at(
+    text: &[char],
+    at: usize,
+    object: char,
+    around: bool,
+    count: usize,
+) -> Option<Range<usize>> {
+    if count > 1 && object != 'w' {
+        return None;
+    }
+    let mut range = object_at(text, at, object, around)?;
+    for _ in 1..count.min(text.len()) {
+        if range.end < text.len() {
+            range.end = object_at(text, range.end, object, around)?.end;
+        }
+    }
+    // The space before is only for when there is none behind the last one.
+    let space = text[..range.end].last().is_some_and(|c| c.is_whitespace());
+    if count > 1 && around && space {
+        range.start = run(text, at).start;
+    }
+    Some(range)
 }
 
 /// What `iw`, `a"`, `i(` and so on stand for.

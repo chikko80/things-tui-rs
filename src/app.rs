@@ -386,6 +386,8 @@ pub struct App {
     history: Vec<Key>,
     /// What `u` takes back, the latest last.
     undos: Vec<Undo>,
+    /// What `ctrl+r` does again, the latest last.
+    redos: Vec<Undo>,
     /// What `.` does again.
     last: Option<Repeat>,
     /// What `p` pastes.
@@ -431,6 +433,7 @@ impl App {
             loading: false,
             history: Vec::new(),
             undos: Vec::new(),
+            redos: Vec::new(),
             last: None,
             clip: None,
             lingering: HashMap::new(),
@@ -478,6 +481,7 @@ impl App {
         self.edits.clear();
         // It isn't clear any more what there is to undo.
         self.undos.clear();
+        self.redos.clear();
         self.lingering.clear();
         self.rebuild();
         self.notify(Level::Error, error);
@@ -972,7 +976,7 @@ impl App {
     fn act(&mut self, action: Action) {
         let changes = self.undos.len();
         self.perform(action);
-        if self.undos.len() > changes && action != Action::Repeat {
+        if self.undos.len() > changes && !matches!(action, Action::Repeat | Action::Redo) {
             self.last = Some(Repeat::Do(action));
         }
     }
@@ -988,6 +992,7 @@ impl App {
             Action::HalfPage(direction) => self.half_page(direction),
             Action::Top => self.edge(true),
             Action::Bottom => self.edge(false),
+            Action::Heading(step) => self.jump_heading(step),
             Action::PaneLeft => {
                 self.show_sidebar = true;
                 self.focus = Focus::Sidebar;
@@ -1030,6 +1035,7 @@ impl App {
             }
             Action::Paste(side) => self.paste_clip(side),
             Action::Undo => self.undo(),
+            Action::Redo => self.redo(),
             Action::Repeat => self.repeat(),
             Action::LogCompleted => self.popup = Some(Popup::Confirm(Confirm::LogCompleted)),
             Action::Copy => {
@@ -1231,6 +1237,25 @@ impl App {
         }
     }
 
+    /// Go to the first item of the next group, or of the previous one.
+    fn jump_heading(&mut self, step: i32) {
+        if self.focus != Focus::List {
+            return;
+        }
+        let mut next = 0;
+        let mut starts = self.groups.iter().map(|group| {
+            let start = next;
+            next += group.items.len();
+            start
+        });
+        let to = if step > 0 {
+            starts.find(|n| *n > self.cursor).unwrap_or(usize::MAX)
+        } else {
+            starts.take_while(|n| *n < self.cursor).last().unwrap_or(0)
+        };
+        self.set_cursor(to);
+    }
+
     fn pane_right(&mut self) {
         if self.focus != Focus::List {
             self.focus = Focus::List;
@@ -1380,24 +1405,28 @@ impl App {
 
     /// `stay` keeps the item in this list even if it no longer belongs there.
     fn change_and(&mut self, item: &Item, change: Change, message: String, stay: bool) {
-        let write = match writes::update(&self.snapshot, item, &change) {
-            Ok(write) => write,
-            Err(e) => return self.notify(Level::Error, e),
-        };
-        self.outbox.push(write);
-        if change == Change::Trash {
-            self.clip = (item.kind == Kind::Todo).then(|| Clip::Cut(vec![item.clone()]));
-        }
         let step = match &change {
-            Change::Duplicate => self.removal(item.kind, &item.title),
+            Change::Duplicate => self.removal(item.kind, &item.title, None),
             _ => Step::Restore {
                 item: Box::new(item.clone()),
                 place: self.place(item, &change),
                 change: change.clone(),
             },
         };
+        if let Err(e) = self.send_change(item, change, stay) {
+            return self.notify(Level::Error, e);
+        }
         self.remember(&message, step);
         self.notify(Level::Info, message);
+        self.rebuild();
+    }
+
+    fn send_change(&mut self, item: &Item, change: Change, stay: bool) -> Result<(), String> {
+        let write = writes::update(&self.snapshot, item, &change)?;
+        self.outbox.push(write);
+        if change == Change::Trash {
+            self.clip = (item.kind == Kind::Todo).then(|| Clip::Cut(vec![item.clone()]));
+        }
         let mut changed = item.clone();
         edits::apply(&self.base, &mut changed, &change);
         if stay || (changed.status != Status::Open && !changed.trashed) {
@@ -1406,7 +1435,7 @@ impl App {
             self.lingering.remove(&item.uuid);
         }
         self.edits.change(&item.uuid, change, Instant::now());
-        self.rebuild();
+        Ok(())
     }
 
     fn repeat(&mut self) {
@@ -1490,24 +1519,40 @@ impl App {
         self.anchor = None;
         let step = if copy {
             self.outbox.push(writes::copy(&item));
-            Step::Uncopy(item.clone())
+            if let Some(order) = &order {
+                self.put_back(order);
+            }
+            Step::Uncopy {
+                copy: Box::new(item.clone()),
+                place: order,
+            }
         } else {
             self.clip = None;
-            for change in std::iter::once(&Change::Trash).chain(&change) {
-                self.outbox.extend(undo::restore(&item, change));
+            self.untrash(&item, change.as_ref(), order.as_ref());
+            Step::Unpaste {
+                cut: Box::new(clip.clone()),
+                pasted: Box::new(item.clone()),
+                change,
+                place: order,
             }
-            self.edits.restore(&item, Instant::now());
-            Step::Unpaste(Box::new(clip.clone()))
         };
-        if let Some(order) = &order {
-            self.put_back(order);
-        }
         self.rebuild();
         let position = self.items().position(|i| i.uuid == item.uuid);
         self.set_cursor(position.unwrap_or(self.cursor));
         let message = format!("Pasted '{}'", item.title);
         self.remember(&message, step);
         self.notify(Level::Info, message);
+    }
+
+    /// Bring `item` back out of the Trash, as it is after `change`.
+    fn untrash(&mut self, item: &Item, change: Option<&Change>, place: Option<&Order>) {
+        for change in std::iter::once(&Change::Trash).chain(change) {
+            self.outbox.extend(undo::restore(item, change));
+        }
+        self.edits.restore(item, Instant::now());
+        if let Some(place) = place {
+            self.put_back(place);
+        }
     }
 
     /// The to-do as it will be in the current list, and what changes for that.
@@ -1625,6 +1670,7 @@ impl App {
     // -- undo ---------------------------------------------------------------------
 
     fn remember(&mut self, label: &str, step: Step) {
+        self.redos.clear();
         self.undos.push(Undo {
             label: label.into(),
             steps: vec![step],
@@ -1639,8 +1685,9 @@ impl App {
         }
     }
 
-    /// How to remove what is about to be added.
-    fn removal(&self, kind: Kind, title: &str) -> Step {
+    /// How to remove what is about to be added. `again` is for what can't come
+    /// back out of the Trash.
+    fn removal(&self, kind: Kind, title: &str, again: Option<Write>) -> Step {
         let same = |i: &&Item| i.kind == kind && i.title == title;
         Step::Remove {
             kind,
@@ -1652,6 +1699,8 @@ impl App {
                 .filter(same)
                 .map(|i| i.uuid.clone())
                 .collect(),
+            again,
+            place: None,
         }
     }
 
@@ -1686,33 +1735,145 @@ impl App {
     }
 
     fn undo(&mut self) {
-        let Some(undo) = self.undos.pop() else {
+        let Some(mut undo) = self.undos.pop() else {
             return self.notify(Level::Info, "Nothing to undo");
         };
         let mut back_to = None;
-        for step in undo.steps.iter().rev() {
-            match self.take_back(step) {
-                Some(uuid) => back_to = Some(uuid),
-                None => {
-                    self.undos.push(undo);
-                    let text = "Things is still saving this, try again";
-                    return self.notify(Level::Warning, text);
-                }
+        for step in undo.steps.iter_mut().rev() {
+            back_to = self.take_back(step);
+            if back_to.is_none() {
+                self.undos.push(undo);
+                return self.notify(Level::Warning, "Things is still saving this, try again");
             }
         }
+        self.show_result(back_to, format!("Undone: {}", undo.label));
+        self.redos.push(undo);
+    }
+
+    /// Do again what was undone last.
+    fn redo(&mut self) {
+        let Some(undo) = self.redos.pop() else {
+            return self.notify(Level::Info, "Nothing to redo");
+        };
+        let mut at = None;
+        for step in &undo.steps {
+            at = self.do_again(step);
+            if at.is_none() {
+                self.redos.push(undo);
+                return self.notify(Level::Warning, "Things is still saving this, try again");
+            }
+        }
+        let cut: Vec<Item> = undo.steps.iter().filter_map(Step::cut).cloned().collect();
+        if !cut.is_empty() {
+            self.clip = Some(Clip::Cut(cut));
+        }
+        self.show_result(at, format!("Redone: {}", undo.label));
+        self.undos.push(undo);
+    }
+
+    fn show_result(&mut self, uuid: Option<String>, message: String) {
         self.anchor = None;
         self.rebuild();
-        let position = self.items().position(|i| Some(&i.uuid) == back_to.as_ref());
+        let position = self.items().position(|i| Some(&i.uuid) == uuid.as_ref());
         if let Some(position) = position {
             self.set_cursor(position);
         }
-        self.notify(Level::Info, format!("Undone: {}", undo.label));
+        self.notify(Level::Info, message);
+    }
+
+    /// What was added to Things with this title, whether it is in the Trash now
+    /// or not. Of several, `known` leaves out the ones from before.
+    fn added(&self, step: &Step, trashed: bool) -> Option<Item> {
+        let Step::Remove {
+            kind, title, known, ..
+        } = step
+        else {
+            return None;
+        };
+        let added = self
+            .snapshot
+            .items
+            .iter()
+            .filter(|i| i.kind == *kind && i.title == *title && i.trashed == trashed)
+            .filter(|i| !edits::is_new(&i.uuid) && !known.contains(&i.uuid));
+        // The last one added is undone first, and done again last.
+        match trashed {
+            true => added.min_by_key(|i| i.created),
+            false => added.max_by_key(|i| i.created),
+        }
+        .cloned()
+    }
+
+    /// The opposite of `take_back`, with the same answer.
+    fn do_again(&mut self, step: &Step) -> Option<String> {
+        match step {
+            Step::Restore { item, change, .. } => {
+                // It worked the first time, so it does now.
+                let _ = self.send_change(item, change.clone(), false);
+                Some(item.uuid.clone())
+            }
+            Step::Unpaste {
+                pasted,
+                change,
+                place,
+                ..
+            } => {
+                self.clip = None;
+                self.untrash(pasted, change.as_ref(), place.as_ref());
+                Some(pasted.uuid.clone())
+            }
+            Step::Uncopy { copy, place } => {
+                self.untrash(copy, None, place.as_ref());
+                Some(copy.uuid.clone())
+            }
+            Step::Reorder { again, .. } => {
+                self.put_back(again);
+                again.moved()
+            }
+            Step::Carry {
+                block,
+                to,
+                project,
+                step,
+                ..
+            } => {
+                self.carry(block, to, project, -step);
+                block.first().map(|i| i.uuid.clone())
+            }
+            Step::Remove {
+                again: Some(write), ..
+            } => {
+                self.outbox.push(write.clone());
+                Some(String::new())
+            }
+            Step::Remove { place, .. } => {
+                let mut item = self.added(step, true)?;
+                item.trashed = false;
+                self.untrash(&item, None, place.as_ref());
+                Some(item.uuid)
+            }
+            Step::Heading {
+                title,
+                project,
+                above,
+                ..
+            } => {
+                // It has a new ID.
+                let heading = self.snapshot.headings(project).nth(above.len())?;
+                if heading.title != *title {
+                    return None;
+                }
+                self.send_delete_heading(&heading.clone());
+                Some(String::new())
+            }
+        }
     }
 
     /// Returns the ID of the item it was about, or `None` if Things hasn't
     /// told us yet what to remove.
-    fn take_back(&mut self, step: &Step) -> Option<String> {
+    fn take_back(&mut self, step: &mut Step) -> Option<String> {
         let now = Instant::now();
+        let added = self.added(step, false);
         match step {
             Step::Restore {
                 item,
@@ -1730,7 +1891,7 @@ impl App {
                 }
                 Some(item.uuid.clone())
             }
-            Step::Unpaste(item) => {
+            Step::Unpaste { cut: item, .. } => {
                 let list = Change::MoveTo(String::new());
                 self.outbox.extend(undo::restore(item, &list));
                 if item.start != Start::Inbox {
@@ -1748,43 +1909,35 @@ impl App {
                 self.clip = Some(Clip::Cut(items));
                 Some(item.uuid.clone())
             }
-            Step::Uncopy(item) => {
+            Step::Uncopy { copy: item, .. } => {
                 self.outbox.push(Write::Trash(item.kind, item.uuid.clone()));
                 self.edits.change(&item.uuid, Change::Trash, now);
                 Some(item.uuid.clone())
             }
-            Step::Reorder(order) => {
-                self.put_back(order);
-                match &order.write {
-                    Write::Reorder { items, .. } => items.first().map(|(_, uuid)| uuid.clone()),
-                    _ => None,
-                }
+            Step::Reorder { back, .. } => {
+                self.put_back(back);
+                back.moved()
             }
             Step::Carry {
                 block,
                 heading,
                 project,
                 step,
+                ..
             } => {
                 self.carry(block, heading, project, *step);
                 block.first().map(|i| i.uuid.clone())
             }
-            Step::Remove { kind, title, known } => {
-                let added = self
-                    .snapshot
-                    .items
-                    .iter()
-                    .filter(|i| i.kind == *kind && i.title == *title && !i.trashed)
-                    .filter(|i| !edits::is_new(&i.uuid) && !known.contains(&i.uuid))
-                    .max_by_key(|i| i.created)?
-                    .uuid
-                    .clone();
+            Step::Remove { kind, place, .. } => {
+                let added = added?;
+                *place = self.place(&added, &Change::Trash);
+                let uuid = added.uuid;
                 self.outbox.push(match kind {
-                    Kind::Heading => Write::DeleteHeading(added.clone()),
-                    _ => Write::Trash(*kind, added.clone()),
+                    Kind::Heading => Write::DeleteHeading(uuid.clone()),
+                    _ => Write::Trash(*kind, uuid.clone()),
                 });
-                self.edits.change(&added, Change::Trash, now);
-                Some(added)
+                self.edits.change(&uuid, Change::Trash, now);
+                Some(uuid)
             }
             Step::Heading {
                 title,
@@ -1818,18 +1971,21 @@ impl App {
             .reorder(order.today, order.uuids.clone(), Instant::now());
     }
 
-    /// Remember how to reverse a move past a neighbour.
-    fn remember_order(&mut self, write: &Write, today: bool, uuids: Vec<String>) {
-        let mut write = write.clone();
-        if let Write::Reorder { before, .. } = &mut write {
+    /// Move past a neighbour, from one order to another.
+    fn reorder(&mut self, write: Write, today: bool, from: Vec<String>, to: Vec<String>) {
+        let mut reverse = write.clone();
+        if let Write::Reorder { before, .. } = &mut reverse {
             *before = !*before;
         }
-        let order = Order {
+        let order = |write, uuids| Order {
             write,
             today,
             uuids,
         };
-        self.remember("Moved it", Step::Reorder(order));
+        let (back, again) = (order(reverse, from), order(write, to));
+        self.put_back(&again);
+        self.remember("Moved it", Step::Reorder { back, again });
+        self.rebuild();
     }
 
     fn complete(&mut self) {
@@ -1920,10 +2076,7 @@ impl App {
             order[start..=end].rotate_right(1);
         }
         let uuids = order.into_iter().map(|i| i.uuid.clone()).collect();
-        self.remember_order(&write, today, before);
-        self.outbox.push(write);
-        self.edits.reorder(today, uuids, Instant::now());
-        self.rebuild();
+        self.reorder(write, today, before, uuids);
     }
 
     /// Move a heading, with all that is under it, past the next one.
@@ -1952,12 +2105,9 @@ impl App {
             list: ListName::Project(project),
         };
         let before = order.iter().map(|(_, uuid)| uuid.clone()).collect();
-        self.remember_order(&write, false, before);
-        self.outbox.push(write);
         order.swap(from, to);
         let uuids = order.into_iter().map(|(_, uuid)| uuid).collect();
-        self.edits.reorder(false, uuids, Instant::now());
-        self.rebuild();
+        self.reorder(write, false, before, uuids);
     }
 
     /// Move to-dos on from the edge of a heading to the next one in the project.
@@ -1987,6 +2137,7 @@ impl App {
         let back = Step::Carry {
             block: block.to_vec(),
             heading: block[0].heading.clone(),
+            to: heading.clone(),
             project: project.clone(),
             step: -step,
         };
@@ -2083,12 +2234,9 @@ impl App {
             list: area.map_or(ListName::Builtin("sidebar"), ListName::Area),
         };
         let before = order.iter().map(|(_, uuid)| uuid.clone()).collect();
-        self.remember_order(&write, false, before);
-        self.outbox.push(write);
         order.swap(from, to);
         let uuids = order.into_iter().map(|(_, uuid)| uuid).collect();
-        self.edits.reorder(false, uuids, Instant::now());
-        self.rebuild();
+        self.reorder(write, false, before, uuids);
     }
 
     fn confirmed(&mut self, confirm: Confirm) {
@@ -2119,11 +2267,9 @@ impl App {
     }
 
     fn delete_heading(&mut self, heading: &Item) {
-        self.clip = None;
         let Some(project) = heading.project_uuid() else {
             return;
         };
-        self.outbox.push(Write::DeleteHeading(heading.uuid.clone()));
         let step = Step::Heading {
             title: heading.title.clone(),
             project: project.into(),
@@ -2139,7 +2285,19 @@ impl App {
                 .map(writes::entry)
                 .collect(),
         };
-        self.remember(&format!("Deleted heading '{}'", heading.title), step);
+        self.send_delete_heading(heading);
+        let message = format!("Deleted heading '{}'", heading.title);
+        self.remember(&message, step);
+        self.rebuild();
+        self.notify(Level::Info, message);
+    }
+
+    fn send_delete_heading(&mut self, heading: &Item) {
+        self.clip = None;
+        let Some(project) = heading.project_uuid() else {
+            return;
+        };
+        self.outbox.push(Write::DeleteHeading(heading.uuid.clone()));
         // Things puts its to-dos at the end of the heading above, if there is one.
         let above = self
             .snapshot
@@ -2167,8 +2325,6 @@ impl App {
         }
         self.edits.reorder(false, order, now);
         self.edits.change(&heading.uuid, Change::Trash, now);
-        self.rebuild();
-        self.notify(Level::Info, format!("Deleted heading '{}'", heading.title));
     }
 
     fn log_completed(&mut self) {
@@ -2400,7 +2556,7 @@ impl App {
                         "" => "Added a line".into(),
                         _ => format!("Added '{text}'"),
                     };
-                    let step = self.removal(Kind::Todo, &text);
+                    let step = self.removal(Kind::Todo, &text, None);
                     self.remember(&message, step);
                     self.outbox
                         .push(Write::Url(writes::add_todo(&text, &target)));
@@ -2440,14 +2596,15 @@ impl App {
             }
             Ask::Jump => self.jump(&text),
             Ask::NewHeading { project } => {
-                let step = self.removal(Kind::Heading, &text);
+                let title = text.clone();
+                let write = Write::Heading { title, project };
+                let step = self.removal(Kind::Heading, &text, Some(write.clone()));
                 self.remember(&format!("Added heading '{text}'"), step);
                 self.notify(Level::Info, format!("Added heading '{text}'"));
-                let title = text;
-                self.outbox.push(Write::Heading { title, project });
+                self.outbox.push(write);
             }
             Ask::NewProject { area } => {
-                let step = self.removal(Kind::Project, &text);
+                let step = self.removal(Kind::Project, &text, None);
                 self.remember(&format!("Added project '{text}'"), step);
                 self.notify(Level::Info, format!("Added project '{text}'"));
                 self.unfold(&area);

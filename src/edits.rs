@@ -154,8 +154,12 @@ impl Edits {
             shown.insert_first(item.clone());
         }
         for (item, _) in &self.restored {
-            if let Some(shown) = shown.get_mut(&item.uuid) {
-                *shown = item.clone();
+            let uuid = real(&item.uuid);
+            if let Some(shown) = shown.get_mut(&uuid) {
+                *shown = Item {
+                    uuid,
+                    ..item.clone()
+                };
             }
         }
         for (uuid, change, _) in &self.changes {

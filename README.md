@@ -36,6 +36,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `h` / `l` | Focus the sidebar / focus the list, or open the selected project |
 | `ctrl+h` / `ctrl+l` | Jump to the sidebar / the list |
 | `gg` / `G` | Top / bottom |
+| `}` / `{` | Next / previous heading |
 | `ctrl+d` / `ctrl+u` | Half a page down / up |
 | `/` | Quick Find: type a few letters of any to-do, project, area, heading, tag or note, pick with the arrows or `ctrl+n` / `ctrl+p`, and `enter` takes you there. The last row shows all matches as a list |
 | `gi` `gt` `gu` `ga` `gs` `gl` (or `1`–`6`) | Inbox, Today, Upcoming, Anytime, Someday, Logbook |
@@ -55,18 +56,18 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `shift+down` / `shift+up` (or `alt+j` / `alt+k`) | Move the item down / up in its list, in a project also to the next heading; a heading moves with all its to-dos; in the sidebar, an area, or a project within its area |
 | `V` | Select several: stretch with `j` / `k`, then move them up, down or with `m`, or cut (`d`) or copy (`y`) them all and paste them with `p`; `esc` stops |
 | `.` | Do the last change again, to the item you are on now: done, delete, schedule, tags, move and so on |
-| `u` | Undo the last change made here; again for the one before |
+| `u` / `ctrl+r` | Undo the last change made here, again for the one before / redo |
 | `t` | Edit tags |
 | `st` `se` `sa` `ss` | Schedule for Today / This Evening / Anytime / Someday |
 | `sd` | Schedule for a day, with a reminder if you add a time: `tmw`, `fri`, `+3`, `2026-11-15`, `tmw@10:00` (24-hour) |
-| `]` `[` (`}` `{`) | Start date +/- 1 day (1 week) |
+| `]` `[` | Start date +/- 1 day. For a week, give `start-next-week` and `start-previous-week` a key |
 | `D` | Deadline: `tmw`, `fri`, `+3`, `2026-11-15` |
 | `>` `<` | Deadline +/- 1 day |
 | `K` / `I` | Details pop-up / show or hide the details pane |
 | `b` | Show/hide sidebar |
 | `f` | Fold / unfold the heading you are at, otherwise the area you are in (in the sidebar, always the area). The number after a heading is how many open to-dos it has |
 | `tab` | Next pane |
-| `ctrl+r` | Refresh |
+| `R` | Refresh |
 | `?` / `q` | Key help / quit |
 
 Done to-dos stay where they are, crossed off, until Things moves them to the Logbook. **Log Completed**, at the bottom of the sidebar, moves them all there: press `enter` on it, then `y`.
@@ -112,6 +113,7 @@ In normal mode:
 | `d` `c` | Delete or change up to where a movement goes (`dw`, `ct.`), or a word, quotes or brackets (`ciw`, `daw`, `ci"`, `da(`) |
 | `i` `a` `I` `A` | Back to typing |
 | `u` / `ctrl+r` | Undo / redo |
+| `3w` `2dw` `d2w` | A number does it that many times |
 
 Quick Find and the list you move things to don't have this.
 

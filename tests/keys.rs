@@ -119,14 +119,12 @@ fn space_and_x_complete_and_reopen() {
 fn one_key_changes() {
     let db = Db::new();
     let in_three = format!("deadline={}", day(3));
-    let next_week = format!("when={}", day(7));
     for (keys, change) in [
         ("X", "canceled=true"),
         ("st", "when=today"),
         ("se", "when=evening"),
         ("sa", "when=anytime"),
         ("ss", "when=someday"),
-        ("}", next_week.as_str()),
         ("[", "when=today"),
         (">", in_three.as_str()), // it was due in two days
     ] {
@@ -1461,6 +1459,189 @@ fn undo_brings_back_a_heading_with_its_to_dos() {
 }
 
 #[test]
+fn ctrl_r_does_again_what_u_took_back() {
+    let db = Db::new();
+    for keys in [
+        " ",
+        "X",
+        "i!\n",
+        "dd",
+        "Vjd",
+        "D^u+9\n",
+        "sa",
+        "tx\n",
+        "mhome\n",
+        "Vjmhome\n",
+        "~j",
+        "~j~j",
+        "gplaunch\n~j",           // under the heading
+        "gplaunch\nddjp",         // the same, pasted
+        "gplaunch\nVjjdgpwork\n", // a heading is in the way, so nothing
+        "gpwork\nh~j",            // an area
+        "jyyp",
+        "yyjp ",
+    ] {
+        let mut app = app(&db);
+        let look = |app: &App| {
+            // The time it was done is a new one, and only the order counts.
+            let row = |i: &things_rs::model::Item| {
+                let mut i = i.clone();
+                (i.stopped, i.index, i.today_index) = (None, 0, 0);
+                format!("{i:?}")
+            };
+            let labels: Vec<_> = app.sources.iter().map(|s| s.label.clone()).collect();
+            (app.items().map(row).collect::<Vec<_>>(), labels)
+        };
+        press(&mut app, keys);
+        let after = look(&app);
+        let count = {
+            // Takes back all there is.
+            let mut count = 0;
+            loop {
+                press(&mut app, "u");
+                if app.toast.as_ref().unwrap().text == "Nothing to undo" {
+                    break count;
+                }
+                count += 1;
+            }
+        };
+        let before = look(&app);
+        for _ in 0..2 {
+            press(&mut app, &"^r".repeat(count));
+            assert_eq!(look(&app), after, "{keys:?} done again");
+            let sent = app.outbox.len();
+            press(&mut app, "^r");
+            assert_eq!(app.outbox.len(), sent, "{keys:?}: nothing is left");
+            press(&mut app, &"u".repeat(count));
+            assert_eq!(look(&app), before, "{keys:?} undone again");
+        }
+    }
+}
+
+#[test]
+fn doing_again_sends_the_same_change() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "sd2030-01-02@10:00\nu");
+    let first = app.outbox[0].clone();
+    app.outbox.clear();
+    press(&mut app, "^r");
+    assert_eq!(app.outbox, [first], "with the reminder");
+    // `.` does the change again, not the redo.
+    press(&mut app, "gg.");
+    assert!(url(&app.outbox[1]).contains("id=VENUE&when=2030-01-02"));
+
+    // After another change there is nothing to do again.
+    press(&mut app, "u ");
+    let sent = app.outbox.len();
+    press(&mut app, "^r");
+    assert_eq!(app.outbox.len(), sent);
+
+    // What was deleted again can be pasted.
+    let mut app = common::app(&db);
+    press(&mut app, "Vjdu^rgip");
+    assert_eq!(shown(&app), ["INBOX", "BRIEF", "VENUE"]);
+
+    let mut app = common::app(&db);
+    press(&mut app, "~ju");
+    app.outbox.clear();
+    press(&mut app, "^r");
+    let list = ListName::Builtin("today");
+    assert_eq!(moved(&app), [("BRIEF".into(), false, "VENUE".into(), list)]);
+}
+
+#[test]
+fn a_new_to_do_comes_back_out_of_the_trash() {
+    let db = Db::new();
+    let mut app = app(&db);
+    let add = |uuid: &str, ago: f64| {
+        db.run(
+            "INSERT INTO TMTask (uuid, title, startDate, creationDate) VALUES (?, 'Tea', ?, ?)",
+            rusqlite::params![uuid, packed(0), common::hours_ago(0) + ago],
+        );
+    };
+    // Two with the same name.
+    press(&mut app, "oTea\n");
+    add("NEW1", 1.0);
+    app.set_snapshot(db.load());
+    press(&mut app, "oTea\n");
+    add("NEW2", 2.0);
+    app.set_snapshot(db.load());
+    press(&mut app, "uu");
+    app.outbox.clear();
+    press(&mut app, "^r^r");
+    let back: Vec<_> = app
+        .outbox
+        .iter()
+        .filter(|w| matches!(w, Write::Restore { .. }))
+        .collect();
+    let expected = |uuid: &str| Write::Restore {
+        item: ("to-do", uuid.into()),
+        attributes: vec![("trashed", false.into())],
+    };
+    assert_eq!(back, [&expected("NEW1"), &expected("NEW2")]);
+    assert!(shown(&app).contains(&"NEW1") && shown(&app).contains(&"NEW2"));
+}
+
+#[test]
+fn headings_can_be_added_and_deleted_again() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "gplaunch\nOTea\n");
+    let add = app.outbox[0].clone();
+    assert!(matches!(&add, Write::Heading { title, .. } if title == "Tea"));
+    db.run(
+        "INSERT INTO TMTask (uuid, title, type, project, creationDate, \"index\") \
+         VALUES ('TEA', 'Tea', 2, 'PROJ-LAUNCH', ?, -1)",
+        [common::hours_ago(0)],
+    );
+    app.set_snapshot(db.load());
+    press(&mut app, "u^r");
+    assert_eq!(app.outbox[1..], [Write::DeleteHeading("TEA".into()), add]);
+
+    let mut app = common::app(&db);
+    press(&mut app, "gplaunch\nGkdd"); // Prep has a to-do
+    assert!(app.popup.is_some());
+    press(&mut app, "yu");
+    app.outbox.clear();
+    press(&mut app, "^r");
+    assert!(app.outbox.is_empty(), "Things hasn't made it again yet");
+    db.run(
+        "UPDATE TMTask SET heading = 'PREP2' WHERE heading = 'HEAD-PREP'",
+        [],
+    );
+    db.run(
+        "UPDATE TMTask SET uuid = 'PREP2' WHERE uuid = 'HEAD-PREP'",
+        [],
+    );
+    app.set_snapshot(db.load());
+    press(&mut app, "^r");
+    assert_eq!(app.outbox, [Write::DeleteHeading("PREP2".into())]);
+    press(&mut app, "u");
+    assert!(matches!(app.outbox[1], Write::RestoreHeading { .. }));
+}
+
+#[test]
+fn braces_jump_between_headings() {
+    let db = Db::new();
+    let mut app = app(&db);
+    for (keys, expected) in [
+        ("gplaunch\n", "BRIEF"),
+        ("}", "HEAD-PREP"),
+        ("}", "VENUE"), // no more headings: the end
+        ("{", "HEAD-PREP"),
+        ("{", "BRIEF"),
+        ("{", "BRIEF"),
+        ("gt}", "MUM"), // This Evening
+        ("{", "BRIEF"),
+    ] {
+        press(&mut app, keys);
+        assert_eq!(selected(&app), expected, "{keys}");
+    }
+    assert!(app.outbox.is_empty());
+}
+
+#[test]
 fn dot_repeats_the_last_change_on_the_current_item() {
     let db = Db::new();
     let trash = |uuid: &str| Write::Trash(Kind::Todo, uuid.into());
@@ -1858,6 +2039,37 @@ fn vim_keys_edit_text() {
         ("0dwdwuu^r", r#"|"a (b [c]) d" now, ok"#),
         ("0dwu^r^r", r#"|"a (b [c]) d" now, ok"#),
         ("0dwuxu^r^r", r#"|uy "a (b [c]) d" now, ok"#),
+        // Numbers
+        ("02w", r#"Buy "|a (b [c]) d" now, ok"#),
+        ("0100w", r#"Buy "a (b [c]) d" now, o|k"#),
+        ("010l", r#"Buy "a (b |[c]) d" now, ok"#),
+        ("2b", r#"Buy "a (b [c]) d" now|, ok"#),
+        ("99999999999999999999b", r#"|Buy "a (b [c]) d" now, ok"#),
+        ("02e", r#"Buy |"a (b [c]) d" now, ok"#),
+        ("03dw", r#"|(b [c]) d" now, ok"#),
+        ("0d3w", r#"|(b [c]) d" now, ok"#),
+        ("02d2wu", r#"|Buy "a (b [c]) d" now, ok"#),
+        ("02d2w", r#"|b [c]) d" now, ok"#),
+        ("02cwMy", r#"My|a (b [c]) d" now, ok"#),
+        ("03cwMy", r#"My| (b [c]) d" now, ok"#),
+        ("04x", r#"|"a (b [c]) d" now, ok"#),
+        ("3X", r#"Buy "a (b [c]) d" now|k"#),
+        ("02f ", r#"Buy "a| (b [c]) d" now, ok"#),
+        ("02t ", r#"Buy "|a (b [c]) d" now, ok"#),
+        ("09f ", r#"|Buy "a (b [c]) d" now, ok"#), // not that many
+        ("0d9f ", r#"|Buy "a (b [c]) d" now, ok"#),
+        ("0f 2;", r#"Buy "a (b| [c]) d" now, ok"#),
+        ("03rx", r#"xx|x "a (b [c]) d" now, ok"#),
+        ("3rx", r#"Buy "a (b [c]) d" now, o|k"#), // not that many
+        ("03rxu", r#"|Buy "a (b [c]) d" now, ok"#),
+        ("0f(2daw", r#"Buy "a |[c]) d" now, ok"#),
+        ("0fc2di[", r#"Buy "a (b [|c]) d" now, ok"#),
+        ("0dwdw2u", r#"|Buy "a (b [c]) d" now, ok"#),
+        ("0dwdw2u2^r", r#"|a (b [c]) d" now, ok"#),
+        ("03\x1bx", r#"|uy "a (b [c]) d" now, ok"#), // esc drops the 3
+        ("dd2daw", "|"),
+        ("dd3x2~2rx3w2dw2cwTea", "Tea|"),
+        ("0r2", r#"|2uy "a (b [c]) d" now, ok"#),
     ] {
         let mut app = with_keys(&db, "vim-typing = on");
         press(&mut app, "i\x1bS");

@@ -211,6 +211,7 @@ pub fn resolve(write: &Write, copies: &HashMap<String, String>) -> Write {
             real(&mut neighbour.1);
         }
         Write::Trash(_, uuid) => real(uuid),
+        Write::Restore { item, .. } => real(&mut item.1),
         // The rest is only done to items that already have their ID.
         _ => {}
     }

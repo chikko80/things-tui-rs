@@ -14,6 +14,8 @@ pub enum Action {
     HalfPage(i32),
     Top,
     Bottom,
+    /// To the previous (-1) or next (1) heading.
+    Heading(i32),
     PaneLeft,
     PaneRight,
     FocusList,
@@ -35,6 +37,7 @@ pub enum Action {
     /// Put the deleted to-do above (-1) or below (1) the cursor.
     Paste(i32),
     Undo,
+    Redo,
     /// Do the last change again, to what is selected now.
     Repeat,
     LogCompleted,
@@ -92,6 +95,8 @@ pub const COMMANDS: &[Command] = &[
     ("page-up", "pageup", "page up", HalfPage(-2)),
     ("top", "gg home alt+up", "top", Top),
     ("bottom", "G end alt+down", "bottom", Bottom),
+    ("next-heading", "}", "next heading", Heading(1)),
+    ("previous-heading", "{", "previous heading", Heading(-1)),
     ("sidebar", "h ctrl+h", "sidebar", PaneLeft),
     ("list", "l", "list", PaneRight),
     ("focus-list", "ctrl+l", "list", FocusList),
@@ -118,6 +123,7 @@ pub const COMMANDS: &[Command] = &[
     ("paste-below", "p", "paste below", Paste(1)),
     ("paste-above", "P", "paste above", Paste(-1)),
     ("undo", "u", "undo", Undo),
+    ("redo", "ctrl+r", "redo", Redo),
     ("repeat", ".", "repeat", Repeat),
     ("log-completed", "", "log completed", LogCompleted),
     ("move", "m", "move", Move),
@@ -132,8 +138,8 @@ pub const COMMANDS: &[Command] = &[
     ("schedule-date", "sd", "date…", PickDate),
     ("start-next-day", "]", "start +1 day", ShiftStart(1)),
     ("start-previous-day", "[", "start -1 day", ShiftStart(-1)),
-    ("start-next-week", "}", "start +1 week", ShiftStart(7)),
-    ("start-previous-week", "{", "start -1 week", ShiftStart(-7)),
+    ("start-next-week", "", "start +1 week", ShiftStart(7)),
+    ("start-previous-week", "", "start -1 week", ShiftStart(-7)),
     ("deadline", "D", "deadline", Deadline),
     (
         "deadline-next-day",
@@ -151,7 +157,7 @@ pub const COMMANDS: &[Command] = &[
     ("toggle-details", "I", "details pane", ToggleDetails),
     ("toggle-sidebar", "b", "sidebar", ToggleSidebar),
     ("fold", "f", "fold/unfold", ToggleFold),
-    ("refresh", "ctrl+r", "refresh", Refresh),
+    ("refresh", "R", "refresh", Refresh),
     ("help", "?", "keys", Help),
     ("quit", "q ctrl+q", "quit", Quit),
 ];
@@ -476,6 +482,11 @@ pub const HELP: [&[Section]; 2] = [
                 (&["sidebar", "list"], "Sidebar / list", ""),
                 (&["top", "bottom"], "Top / bottom", "⌥↑ ⌥↓"),
                 (
+                    &["next-heading", "previous-heading"],
+                    "Next / previous heading",
+                    "",
+                ),
+                (
                     &["half-page-down", "half-page-up"],
                     "Half page down / up",
                     "",
@@ -524,7 +535,8 @@ pub const HELP: [&[Section]; 2] = [
                 (&["cancel"], "Cancel", "⌥⌘K"),
                 (&["copy", "delete"], "Copy / delete", "⌘C ⌫"),
                 (&["paste-below", "paste-above"], "Paste below / above", "⌘V"),
-                (&["undo", "repeat"], "Undo / repeat", "⌘Z"),
+                (&["undo", "redo"], "Undo / redo", "⌘Z ⇧⌘Z"),
+                (&["repeat"], "Repeat the last change", ""),
                 (&["move"], "Move to…", "⇧⌘M"),
                 (&["select"], "Select several to move", ""),
                 (&["move-down", "move-up"], "Move down / up", "⌘↓ ⌘↑"),
@@ -549,11 +561,6 @@ pub const HELP: [&[Section]; 2] = [
                     &["start-next-day", "start-previous-day"],
                     "Start date ±1 day",
                     "⌃] ⌃[",
-                ),
-                (
-                    &["start-next-week", "start-previous-week"],
-                    "Start date ±1 week",
-                    "⌃⇧] ⌃⇧[",
                 ),
                 (&["deadline"], "Deadline…", "⇧⌘D"),
                 (

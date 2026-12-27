@@ -1,5 +1,5 @@
-//! What it takes to undo a change. Things has no undo for other apps, so each
-//! change remembers how things were before it.
+//! What it takes to undo a change, and to do it again. Things has no undo for
+//! other apps, so each change remembers how things were before it.
 
 use crate::model::{Item, Kind, Link, Start, Status};
 use crate::writes::{self, Change, Entry, Write};
@@ -7,7 +7,7 @@ use crate::writes::{self, Change, Entry, Write};
 pub struct Undo {
     /// What was done, as it was shown.
     pub label: String,
-    /// To be taken back from the last to the first.
+    /// To be taken back from the last to the first, and done again in order.
     pub steps: Vec<Step>,
 }
 
@@ -18,15 +18,30 @@ pub enum Step {
         change: Change,
         place: Option<Order>,
     },
-    /// Throw a pasted to-do away again. The item is what it was when deleted.
-    Unpaste(Box<Item>),
+    /// Throw a pasted to-do away again.
+    Unpaste {
+        /// What it was when deleted.
+        cut: Box<Item>,
+        pasted: Box<Item>,
+        /// What pasting it changed.
+        change: Option<Change>,
+        place: Option<Order>,
+    },
     /// Throw a pasted copy away.
-    Uncopy(Item),
-    Reorder(Order),
+    Uncopy {
+        copy: Box<Item>,
+        place: Option<Order>,
+    },
+    Reorder {
+        back: Order,
+        again: Order,
+    },
     /// Move to-dos back to the heading they came from.
     Carry {
         block: Vec<Item>,
         heading: Option<Link>,
+        /// The heading they went to.
+        to: Option<Link>,
         project: String,
         step: i32,
     },
@@ -36,6 +51,10 @@ pub enum Step {
         kind: Kind,
         title: String,
         known: Vec<String>,
+        /// Adds it again if it can't come back out of the Trash, like a heading.
+        again: Option<Write>,
+        /// Where it was when it was removed.
+        place: Option<Order>,
     },
     /// Bring back a heading and what was under it, below those `above` it.
     Heading {
@@ -46,12 +65,34 @@ pub enum Step {
     },
 }
 
+impl Step {
+    /// The to-do it deletes when done again, to be pasted.
+    pub fn cut(&self) -> Option<&Item> {
+        match self {
+            Step::Restore { item, change, .. } => {
+                (*change == Change::Trash && item.kind == Kind::Todo).then_some(item)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Put items back where they were in a list.
 pub struct Order {
     pub write: Write,
     /// In Today, which has an order of its own.
     pub today: bool,
     pub uuids: Vec<String>,
+}
+
+impl Order {
+    /// The first of the items it moves.
+    pub fn moved(&self) -> Option<String> {
+        match &self.write {
+            Write::Reorder { items, .. } => items.first().map(|(_, uuid)| uuid.clone()),
+            _ => None,
+        }
+    }
 }
 
 /// What Things has to do to take back a change to `item`, as it was before.
