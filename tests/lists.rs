@@ -1,8 +1,8 @@
 mod common;
 
 use common::{Db, hours_ago, packed};
-use things_rs::groups;
-use things_rs::model::{Item, Status};
+use vithings::groups;
+use vithings::model::{Item, Status};
 
 fn ids(items: &[Item]) -> Vec<&str> {
     items.iter().map(|i| i.uuid.as_str()).collect()
@@ -198,7 +198,7 @@ fn tags_and_checklists_are_in_things_order() {
 #[test]
 fn the_database_is_opened_read_only() {
     let db = Db::new();
-    let conn = things_rs::model::open(&db.path).unwrap();
+    let conn = vithings::model::open(&db.path).unwrap();
     assert!(conn.execute("DELETE FROM TMTask", []).is_err());
 }
 

@@ -34,7 +34,7 @@ pub fn ask(tool: &str, arguments: &str) -> Result<String, String> {
         concat!(
             r#"{{"jsonrpc":"2.0","id":0,"method":"initialize","params":{{"#,
             r#""protocolVersion":"2025-06-18","capabilities":{{}},"#,
-            r#""clientInfo":{{"name":"things-rs","version":"{}"}}}}}}"#,
+            r#""clientInfo":{{"name":"vithings","version":"{}"}}}}}}"#,
             "\n",
             r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#,
             "\n",

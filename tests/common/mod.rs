@@ -10,9 +10,9 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use rusqlite::{Connection, params};
-use things_rs::app::App;
-use things_rs::model::{self, Snapshot};
-use things_rs::ui;
+use vithings::app::App;
+use vithings::model::{self, Snapshot};
+use vithings::ui;
 
 const SCHEMA: &str = r#"
 CREATE TABLE TMSettings (uuid TEXT PRIMARY KEY, uriSchemeAuthenticationToken TEXT,
@@ -61,7 +61,7 @@ impl Db {
     pub fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let name = format!("things-rs-test-{}-{n}.sqlite", std::process::id());
+        let name = format!("vithings-test-{}-{n}.sqlite", std::process::id());
         let path = std::env::temp_dir().join(name);
         let _ = std::fs::remove_file(&path);
         let db = Self {

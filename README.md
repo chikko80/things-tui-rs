@@ -1,6 +1,6 @@
-# things-tui-rs
+# vithings
 
-A fast, vim-like terminal UI for [Things 3](https://culturedcode.com/things) on the Mac, written in Rust with [Ratatui](https://ratatui.rs).
+A fast terminal UI (TUI) for [Things 3](https://culturedcode.com/things) on the Mac, written in Rust with [Ratatui](https://ratatui.rs). It has vim keys, but you don't need to know vim: the arrow keys, `enter` and `space` work too, and `?` shows all keys.
 
 ![Moving around, adding a to-do, completing it, undo, Quick Find, picking a date, moving several to-dos, cut and paste, and the page with all keys](docs/demo.gif)
 
@@ -23,18 +23,18 @@ This is an unofficial project, not affiliated with Cultured Code.
 You need macOS, Things 3 and [Rust](https://rustup.rs).
 
 ```bash
-cargo install --git https://github.com/chikko80/things-tui-rs
-things-rs
+cargo install --git https://github.com/chikko80/vithings
+vithings
 ```
 
 To change to-dos, open Things → Settings → General, turn on **Enable Things URLs**, click **Manage**, and generate a token if the box is empty.
 
 To undo, to move items up and down, and to add or delete headings, you need Things 3.26 or newer, with **local MCP** turned on in Things → Settings → Advanced. That lets any AI app on your Mac use Things too, so leave it off if you don't need this.
 
-To run it in a floating window of your terminal, start it with `things-rs --popup`: `esc` then quits too, when there is nothing to cancel.
+To run it in a floating window of your terminal, start it with `vithings --popup`: `esc` then quits too, when there is nothing to cancel.
 
 - `THINGSDB`: path to the database, if it isn't in the usual place
-- `THINGS_TUI_ICONS=nerd`: use [Nerd Font](https://www.nerdfonts.com) icons, see [Looks](#looks)
+- `VITHINGS_ICONS=nerd`: use [Nerd Font](https://www.nerdfonts.com) icons, see [Looks](#looks)
 
 ## Keys
 
@@ -85,7 +85,7 @@ Done to-dos stay where they are, crossed off, until Things moves them to the Log
 
 `u` takes back everything but **Log Completed**, until you quit. It doesn't see changes made in the Things app itself.
 
-The app opens the list you had open last, and folded areas and headings stay folded. This is kept in `~/Library/Application Support/things-tui-rs`.
+The app opens the list you had open last, and folded areas and headings stay folded. This is kept in `~/Library/Application Support/vithings`.
 
 The circle of a project in the sidebar fills up as its to-dos get done: `○ ◔ ◑ ◕ ●`.
 
@@ -93,7 +93,7 @@ An open to-do without a title is shown as a line, to split up a list. To add one
 
 ### Your own keys
 
-Put the keys you want to change in `~/.config/things-tui-rs/keys.conf`; everything else keeps its default. For example:
+Put the keys you want to change in `~/.config/vithings/keys.conf`; everything else keeps its default. For example:
 
 ```
 # command = keys, with spaces between them
@@ -106,7 +106,7 @@ delete =
 - A key can be a character, two characters to press in turn (`za`), one of `space` `enter` `tab` `backspace` `delete` `up` `down` `left` `right` `home` `end` `pageup` `pagedown`, or any single key with `ctrl+` or `alt+` in front. Named keys can have `shift+` too; for letters, write the capital.
 - Your keys win: a default that gets in the way of one is dropped. If you use `g` on its own, the default `gg`, `gt` and so on stop working.
 - `alt` is the Option key. If your terminal types a symbol instead, turn on its setting to use Option as Alt or Meta.
-- `things-rs --keys` lists all commands with their default keys.
+- `vithings --keys` lists all commands with their default keys.
 - Restart the app to use the new keys. `ctrl+c` always quits, and the keys inside pop-ups are fixed.
 
 ### Looks
@@ -133,7 +133,9 @@ Save and quit to keep the change. In a checklist, each line is an entry: `- [ ] 
 
 ### Vim keys while typing
 
-Put `vim-typing = on` in the same file to edit titles, dates and tags like in vim. You start out typing; `esc` goes to normal mode, and `esc` again cancels. `enter` saves in both.
+You edit titles, dates and tags like in vim. You start out typing, so you can ignore this: `enter` saves. `esc` goes to normal mode, and `esc` again cancels.
+
+To cancel with one `esc` and have no normal mode, put `vim-typing = off` in the same file.
 
 In normal mode:
 
@@ -154,7 +156,7 @@ Quick Find and the list you move things to don't have this.
 
 Compared with the Python TUI it was ported from (a locally modified copy):
 
-| | things-tui-rs | Python |
+| | vithings | Python |
 |---|---|---|
 | Start until the list shows | 14 ms | 233 ms |
 | `j` / `k` | 0.4 ms | 45 ms |

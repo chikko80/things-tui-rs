@@ -11,7 +11,7 @@ use crate::model::{Check, Status};
 
 /// Where the text is until Things has it.
 pub fn path() -> PathBuf {
-    env::temp_dir().join(format!("things-rs-{}.md", process::id()))
+    env::temp_dir().join(format!("vithings-{}.md", process::id()))
 }
 
 /// The one from the settings, or what other programs use too.
@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn the_editor_gets_the_text_and_can_change_it() {
-        let path = env::temp_dir().join(format!("things-rs-test-{}.md", process::id()));
+        let path = env::temp_dir().join(format!("vithings-test-{}.md", process::id()));
         for text in ["", "a", "a\n", "\n a\n\n"] {
             assert_eq!(edit("true", &path, text).as_deref(), Ok(text), "{text:?}");
         }

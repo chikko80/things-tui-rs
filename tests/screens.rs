@@ -3,9 +3,9 @@ mod common;
 use common::{Db, app, packed, press, screen};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use things_rs::app::App;
-use things_rs::keys::{COMMANDS, HELP, Keymap};
-use things_rs::ui;
+use vithings::app::App;
+use vithings::keys::{COMMANDS, HELP, Keymap};
+use vithings::ui;
 
 fn line<'a>(lines: &'a [String], text: &str) -> &'a str {
     let found = lines.iter().find(|l| l.contains(text));
@@ -383,7 +383,7 @@ fn an_empty_to_do_is_a_line() {
 #[test]
 fn the_terminals_own_background_can_show_through() {
     use ratatui::style::Color;
-    use things_rs::style::{BG, SIDEBAR};
+    use vithings::style::{BG, SIDEBAR};
     let db = Db::new();
     for (settings, keys, own) in [
         ("", "", true),

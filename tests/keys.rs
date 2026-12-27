@@ -2,11 +2,11 @@ mod common;
 
 use common::{Db, app, day, packed, press, selected, send, shown};
 use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers};
-use things_rs::app::{App, Builtin, Focus, Key, Level, Popup};
-use things_rs::keys::{self, Keymap};
-use things_rs::model::{Kind, Status};
-use things_rs::state;
-use things_rs::writes::{self, ListName, Write};
+use vithings::app::{App, Builtin, Focus, Key, Level, Popup};
+use vithings::keys::{self, Keymap};
+use vithings::model::{Kind, Status};
+use vithings::state;
+use vithings::writes::{self, ListName, Write};
 
 fn url(write: &Write) -> &str {
     match write {
@@ -223,7 +223,7 @@ fn dates_tags_and_deadlines_ask_first() {
         assert_eq!(only_url(&app), update(uuid, change));
     }
     let mut app = app(&db);
-    press(&mut app, "sdtoday\x1b");
+    press(&mut app, "sdtoday\x1b\x1b");
     press(&mut app, "sd\n");
     assert!(app.outbox.is_empty() && app.prompt.is_none());
     press(&mut app, "sdtmw@25:00\n");
@@ -351,7 +351,7 @@ fn new_data_waits_for_an_open_prompt() {
     db.run("DELETE FROM TMTask WHERE uuid = 'MILK'", []);
     app.set_snapshot(db.load());
     assert_eq!(shown(&app).len(), 4);
-    press(&mut app, "\x1b");
+    press(&mut app, "\x1b\x1b");
     assert_eq!(shown(&app), ["BRIEF", "VENUE", "MUM"]);
 }
 
@@ -419,7 +419,7 @@ fn esc_quits_only_a_popup_with_nothing_to_cancel() {
     press(&mut app, "\x1b");
     assert!(!app.quit);
     app.esc_quits = true;
-    for open in ["V", "g", "?", "o"] {
+    for open in ["V", "g", "?", "o\x1b"] {
         press(&mut app, open);
         press(&mut app, "\x1b");
         assert!(!app.quit, "{open}");
@@ -527,13 +527,13 @@ fn scheduled_items_change_lists_at_once() {
 #[test]
 fn after_a_while_the_database_has_the_last_word() {
     use std::time::Instant;
-    use things_rs::edits::{Edits, HOLD};
-    use things_rs::writes::Change;
+    use vithings::edits::{Edits, HOLD};
+    use vithings::writes::Change;
     let db = Db::new();
     let base = db.load();
     let (mut edits, now) = (Edits::default(), Instant::now());
     edits.change("BRIEF", Change::Completed(true), now);
-    let status = |s: &things_rs::model::Snapshot| s.get("BRIEF").unwrap().status;
+    let status = |s: &vithings::model::Snapshot| s.get("BRIEF").unwrap().status;
     assert_eq!(status(&edits.overlay(&base, now).0), Status::Completed);
     assert_eq!(status(&edits.overlay(&base, now + HOLD).0), Status::Open);
 }
@@ -629,7 +629,7 @@ fn f_folds_the_area_you_are_in() {
 
 #[test]
 fn folds_survive_a_restart() {
-    let folder = std::env::temp_dir().join(format!("things-rs-folds-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("vithings-folds-{}", std::process::id()));
     let file = folder.join("folded-areas");
     assert!(state::load_folds(&file).is_empty());
     let db = Db::new();
@@ -645,7 +645,7 @@ fn folds_survive_a_restart() {
 
 #[test]
 fn the_last_list_opens_after_a_restart() {
-    let folder = std::env::temp_dir().join(format!("things-rs-page-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("vithings-page-{}", std::process::id()));
     let file = folder.join("last-page");
     assert_eq!(state::load_page(&file), None);
     let db = Db::new();
@@ -895,7 +895,7 @@ fn projects_move_within_their_area_in_the_sidebar() {
     );
     let mut app = app(&db);
     let projects = |app: &App| -> Vec<String> {
-        let inside = |s: &&things_rs::app::Source| s.area.as_deref() == Some("AREA-WORK");
+        let inside = |s: &&vithings::app::Source| s.area.as_deref() == Some("AREA-WORK");
         app.sources
             .iter()
             .filter(inside)
@@ -1092,7 +1092,7 @@ fn to_dos_move_on_to_the_next_heading() {
     let mut app = app(&db);
     press(&mut app, "gplaunch\n");
     let groups = |app: &App| -> Vec<Vec<String>> {
-        let ids = |g: &things_rs::groups::Group| {
+        let ids = |g: &vithings::groups::Group| {
             let todos = g.items.iter().filter(|i| i.kind == Kind::Todo);
             todos.map(|i| i.uuid.clone()).collect()
         };
@@ -1485,7 +1485,7 @@ fn ctrl_r_does_again_what_u_took_back() {
         let mut app = app(&db);
         let look = |app: &App| {
             // The time it was done is a new one, and only the order counts.
-            let row = |i: &things_rs::model::Item| {
+            let row = |i: &vithings::model::Item| {
                 let mut i = i.clone();
                 (i.stopped, i.index, i.today_index) = (None, 0, 0);
                 format!("{i:?}")
@@ -2264,7 +2264,11 @@ fn vim_keys_edit_text() {
     assert!(app.popup.is_none());
 
     assert!(Keymap::parse("vim-typing = yes").is_err());
-    assert!(!Keymap::default().vim);
+    assert!(Keymap::default().vim);
+    // Without it, one escape cancels.
+    let mut app = with_keys(&db, "vim-typing = off");
+    press(&mut app, "i\x1b");
+    assert!(app.prompt.is_none() && app.outbox.is_empty());
     assert!(Keymap::parse(&keys::defaults()).is_ok());
 }
 

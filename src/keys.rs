@@ -310,7 +310,7 @@ impl Keymap {
     /// of others.
     pub fn parse(settings: &str) -> Result<Keymap, String> {
         let mut own: Vec<(&str, Vec<Vec<Press>>)> = Vec::new();
-        let (mut vim, mut editor) = (false, None);
+        let (mut vim, mut editor) = (true, None);
         let (mut theme, mut nerd_icons) = (Theme::default(), None);
         for (n, line) in settings.lines().enumerate() {
             let line = line.trim();
@@ -466,7 +466,7 @@ impl Keymap {
 
 /// The user's own keys, if they made a settings file.
 pub fn path() -> Option<PathBuf> {
-    Some(env::home_dir()?.join(".config/things-tui-rs/keys.conf"))
+    Some(env::home_dir()?.join(".config/vithings/keys.conf"))
 }
 
 pub fn load() -> Result<Keymap, String> {
@@ -486,7 +486,7 @@ pub fn defaults() -> String {
         .iter()
         .map(|(name, keys, _, _)| format!("{name} = {keys}\n"))
         .chain([format!(
-            "{VIM} = off\n{EDITOR} =\n{THEME} = things\n{ICONS} = plain\n"
+            "{VIM} = on\n{EDITOR} =\n{THEME} = things\n{ICONS} = plain\n"
         )])
         .collect()
 }

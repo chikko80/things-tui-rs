@@ -125,14 +125,14 @@ const NERD: Icons = Icons {
 
 static NERDY: OnceLock<bool> = OnceLock::new();
 
-/// Call before anything is drawn; without it, THINGS_TUI_ICONS decides.
+/// Call before anything is drawn; without it, VITHINGS_ICONS decides.
 pub fn use_nerd_icons(on: bool) {
     let _ = NERDY.set(on);
 }
 
 pub fn icons() -> &'static Icons {
     let nerdy = NERDY.get_or_init(|| {
-        std::env::var("THINGS_TUI_ICONS").is_ok_and(|v| v.eq_ignore_ascii_case("nerd"))
+        std::env::var("VITHINGS_ICONS").is_ok_and(|v| v.eq_ignore_ascii_case("nerd"))
     });
     if *nerdy { &NERD } else { &UNICODE }
 }

@@ -7,7 +7,7 @@ use std::{fs, io};
 use crate::app::Key;
 
 pub fn path(name: &str) -> Option<PathBuf> {
-    let folder = std::env::home_dir()?.join("Library/Application Support/things-tui-rs");
+    let folder = std::env::home_dir()?.join("Library/Application Support/vithings");
     Some(folder.join(name))
 }
 

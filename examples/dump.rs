@@ -1,6 +1,6 @@
 //! Prints the UUIDs of every list in order, to compare against the app.
 
-use things_rs::model::{self, Item, Snapshot};
+use vithings::model::{self, Item, Snapshot};
 
 fn main() {
     let path = model::database_path().expect("no Things database");

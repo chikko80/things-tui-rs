@@ -1,19 +1,11 @@
 [package]
-name = "things-tui-rs"
+name = "vithings"
 version = "0.1.0"
 edition = "2024"
-description = "Fast vim-like terminal UI for Things 3"
+description = "Fast TUI for Things 3 on the Mac, with vim keys"
 license = "MIT"
-repository = "https://github.com/chikko80/things-tui-rs"
+repository = "https://github.com/chikko80/vithings"
 publish = false
-
-[lib]
-name = "things_rs"
-path = "src/lib.rs"
-
-[[bin]]
-name = "things-rs"
-path = "src/main.rs"
 
 [dependencies]
 chrono = "0.4"
