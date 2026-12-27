@@ -491,8 +491,8 @@ impl App {
     fn load_sources(&mut self) {
         use Builtin::*;
         let snapshot = Arc::clone(&self.snapshot);
-        let inbox = snapshot.inbox().len();
         let open = |items: Vec<Item>| items.iter().filter(|i| i.status == Status::Open).count();
+        let inbox = open(snapshot.inbox());
         let today = open(snapshot.today());
         let builtins = [
             (Inbox, "Inbox", inbox, false),
@@ -633,7 +633,10 @@ impl App {
 
     /// How many open to-dos are under a heading, folded or not.
     pub fn heading_count(&self, uuid: &str) -> usize {
-        self.snapshot.heading_todos(uuid).count()
+        self.snapshot
+            .heading_todos(uuid)
+            .filter(|i| i.status == Status::Open)
+            .count()
     }
 
     fn layout_rows(&mut self) {
@@ -1127,7 +1130,7 @@ impl App {
 
     fn toggle_heading(&mut self, heading: String) {
         if !self.unfold(&heading) {
-            if self.heading_count(&heading) == 0 {
+            if self.snapshot.heading_todos(&heading).next().is_none() {
                 return self.notify(Level::Warning, "This heading is empty");
             }
             self.folded.insert(heading.clone());
@@ -1788,8 +1791,6 @@ impl App {
         let mut order: Vec<&Item> = group
             .items
             .iter()
-            // Today keeps its done items until they are logged, other lists don't.
-            .filter(|i| today || i.status == Status::Open || inside(i))
             .filter(|i| i.kind != Kind::Heading)
             .collect();
         if order.iter().filter(|i| inside(i)).count() < block.len() {
@@ -2029,7 +2030,7 @@ impl App {
         let Some(heading) = self.selected().cloned() else {
             return;
         };
-        match self.heading_count(&heading.uuid) {
+        match self.snapshot.heading_todos(&heading.uuid).count() {
             0 => self.delete_heading(&heading),
             todos => {
                 let confirm = Confirm::DeleteHeading {

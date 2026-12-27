@@ -255,7 +255,8 @@ fn draw_list(buffer: &mut Buffer, app: &mut App, area: Rect) {
                 }
                 if item.kind == Kind::Heading {
                     let count = app.heading_count(&item.uuid);
-                    if count > 0 && app.folded.contains(&item.uuid) {
+                    let hides = app.snapshot.heading_todos(&item.uuid).next().is_some();
+                    if hides && app.folded.contains(&item.uuid) {
                         let mark = Span::styled("▸", Style::new().fg(MUTED));
                         put(buffer, area, title_x.saturating_sub(2), y, vec![mark]);
                     }

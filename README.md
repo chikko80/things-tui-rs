@@ -69,7 +69,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `ctrl+r` | Refresh |
 | `?` / `q` | Key help / quit |
 
-**Log Completed**, at the bottom of the sidebar, moves everything done to the Logbook: press `enter` on it, then `y`.
+Done to-dos stay where they are, crossed off, until Things moves them to the Logbook. **Log Completed**, at the bottom of the sidebar, moves them all there: press `enter` on it, then `y`.
 
 `u` takes back everything but **Log Completed**, until you quit. It doesn't see changes made in the Things app itself.
 

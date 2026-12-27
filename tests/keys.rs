@@ -278,7 +278,7 @@ fn without_a_token_nothing_is_sent() {
 }
 
 #[test]
-fn done_items_stay_in_place_until_you_leave() {
+fn done_items_stay_in_place_until_they_are_logged() {
     let db = Db::new();
     let mut app = app(&db);
     press(&mut app, "gplaunch\njj ");
@@ -290,7 +290,59 @@ fn done_items_stay_in_place_until_you_leave() {
     assert_eq!(shown(&app), ["BRIEF", "HEAD-PREP", "VENUE"]);
     assert_eq!(selected(&app), "VENUE");
     press(&mut app, "gt^o");
+    assert_eq!(shown(&app), ["BRIEF", "HEAD-PREP", "VENUE"]);
+    assert_eq!((app.open_count(), app.heading_count("HEAD-PREP")), (1, 0));
+    press(&mut app, "jdd");
+    assert!(app.popup.is_some(), "a heading with done items isn't empty");
+    press(&mut app, "\x1bf");
     assert_eq!(shown(&app), ["BRIEF", "HEAD-PREP"]);
+    press(&mut app, "f");
+    db.run(
+        "UPDATE TMSettings SET manualLogDate = ?",
+        [common::hours_ago(-1)],
+    );
+    press(&mut app, "gt");
+    app.set_snapshot(db.load());
+    press(&mut app, "^o");
+    assert_eq!(shown(&app), ["BRIEF", "HEAD-PREP"]);
+}
+
+#[test]
+fn done_items_move_like_the_others() {
+    let db = Db::new();
+    db.run(
+        "INSERT INTO TMTask (uuid, title, project, \"index\") VALUES \
+         ('P1', 'a', 'PROJ-LAUNCH', -9), ('P2', 'b', 'PROJ-LAUNCH', -8), \
+         ('P3', 'c', 'PROJ-LAUNCH', -7)",
+        [],
+    );
+    let start = ["P1", "P2", "P3", "BRIEF", "HEAD-PREP", "VENUE"];
+    for (keys, expected) in [
+        (" ~j", ["P2", "P1", "P3", "BRIEF", "HEAD-PREP", "VENUE"]),
+        (" ~j~j", ["P2", "P3", "P1", "BRIEF", "HEAD-PREP", "VENUE"]),
+        ("jX~k", ["P2", "P1", "P3", "BRIEF", "HEAD-PREP", "VENUE"]),
+        // past another done one, and an open one past a done one
+        (" j ~k", ["P2", "P1", "P3", "BRIEF", "HEAD-PREP", "VENUE"]),
+        (" j~k", ["P2", "P1", "P3", "BRIEF", "HEAD-PREP", "VENUE"]),
+        (" jjV~k", ["P1", "P3", "P2", "BRIEF", "HEAD-PREP", "VENUE"]),
+        // on to the next heading
+        ("jjj ~j", ["P1", "P2", "P3", "HEAD-PREP", "BRIEF", "VENUE"]),
+        ("G ~k", ["P1", "P2", "P3", "BRIEF", "VENUE", "HEAD-PREP"]),
+        (" ddjp", ["P2", "P3", "P1", "BRIEF", "HEAD-PREP", "VENUE"]),
+    ] {
+        let mut app = app(&db);
+        press(&mut app, &format!("gplaunch\n{keys}"));
+        assert_eq!(shown(&app), expected, "{keys:?}");
+        let done = app.items().filter(|i| i.status != Status::Open).count();
+        assert_eq!(done, keys.matches([' ', 'X']).count(), "{keys:?}");
+        let cursor = selected(&app).to_string();
+        app.set_snapshot(db.load());
+        assert_eq!(shown(&app), expected, "{keys:?} after a reload");
+        assert_eq!(selected(&app), cursor);
+        press(&mut app, "uuuu");
+        assert_eq!(shown(&app), start, "{keys:?} undone");
+        assert!(app.items().all(|i| i.status == Status::Open));
+    }
 }
 
 #[test]

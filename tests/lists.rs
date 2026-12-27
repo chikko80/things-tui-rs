@@ -73,6 +73,33 @@ fn done_items_stay_in_today_until_things_logs_them() {
 }
 
 #[test]
+fn done_items_stay_in_every_list_until_they_are_logged() {
+    for (hours, shown) in [(1, true), (30, false)] {
+        let db = Db::new();
+        let done = |uuid: &str| {
+            db.run(
+                "UPDATE TMTask SET status = 3, stopDate = ? WHERE uuid = ?",
+                rusqlite::params![hours_ago(hours), uuid],
+            )
+        };
+        for uuid in ["INBOX", "BRIEF", "VENUE", "MILK"] {
+            done(uuid);
+        }
+        let snapshot = db.load();
+        let has = |items: Vec<Item>, uuid: &str| ids(&items).contains(&uuid);
+        assert_eq!(has(snapshot.inbox(), "INBOX"), shown);
+        assert_eq!(has(snapshot.anytime(), "MILK"), shown);
+        assert_eq!(has(snapshot.area_items("AREA-HOME"), "MILK"), shown);
+        assert_eq!(has(snapshot.project_todos("PROJ-LAUNCH"), "BRIEF"), shown);
+        assert_eq!(has(snapshot.project_todos("PROJ-LAUNCH"), "VENUE"), shown);
+        // It goes with its heading.
+        done("HEAD-PREP");
+        let snapshot = db.load();
+        assert!(!has(snapshot.project_todos("PROJ-LAUNCH"), "VENUE"));
+    }
+}
+
+#[test]
 fn with_automatic_logging_yesterdays_done_items_are_gone() {
     let db = Db::new();
     db.run(

@@ -24,6 +24,35 @@ impl Snapshot {
         self.live().filter(|i| i.status == Status::Open)
     }
 
+    /// Whether a done item hasn't moved to the Logbook yet.
+    fn unlogged(&self) -> impl Fn(&Item) -> bool + use<> {
+        let since = self.settings.log_interval.map(|interval| {
+            let logged_at = self.settings.logged_at.unwrap_or(0.0);
+            let logged_at = local_time(logged_at).unwrap_or_default();
+            match interval {
+                MANUAL_LOGGING => logged_at,
+                _ => logged_at.max(today().and_time(NaiveTime::MIN)),
+            }
+        });
+        move |item| {
+            item.status != Status::Open
+                && since.is_some_and(|since| item.stopped.is_some_and(|t| t > since))
+        }
+    }
+
+    /// What lists show: open items, and done ones until they are logged. They go
+    /// with their project or heading if that is done too.
+    fn shown(&self) -> impl Iterator<Item = &Item> {
+        let unlogged = self.unlogged();
+        let is_open = |uuid: &str| self.get(uuid).is_none_or(|i| i.status == Status::Open);
+        self.live().filter(move |i| {
+            i.status == Status::Open
+                || unlogged(i)
+                    && i.project_uuid().is_none_or(is_open)
+                    && i.heading.as_ref().is_none_or(|h| is_open(&h.uuid))
+        })
+    }
+
     /// Things keeps what's in a Someday project out of Today, Upcoming and Anytime,
     /// though the items themselves don't say so.
     fn in_someday_project(&self) -> impl Fn(&Item) -> bool + use<> {
@@ -36,7 +65,7 @@ impl Snapshot {
     }
 
     pub fn inbox(&self) -> Vec<Item> {
-        self.open()
+        self.shown()
             .filter(|i| i.start == Start::Inbox)
             .cloned()
             .collect()
@@ -70,16 +99,9 @@ impl Snapshot {
     }
 
     fn done_in_today(&self) -> Vec<&Item> {
-        let Some(interval) = self.settings.log_interval else {
-            return Vec::new();
-        };
-        let mut since = local_time(self.settings.logged_at.unwrap_or(0.0)).unwrap_or_default();
-        if interval != MANUAL_LOGGING {
-            since = since.max(today().and_time(NaiveTime::MIN));
-        }
+        let unlogged = self.unlogged();
         self.live()
-            .filter(|i| i.status != Status::Open && i.start == Start::Anytime)
-            .filter(|i| i.start_date.is_some() && i.stopped.is_some_and(|t| t > since))
+            .filter(|i| i.start == Start::Anytime && i.start_date.is_some() && unlogged(i))
             .collect()
     }
 
@@ -107,7 +129,7 @@ impl Snapshot {
         let day = today();
         let someday = self.in_someday_project();
         let mut items: Vec<Item> = self
-            .open()
+            .shown()
             .filter(|i| i.start == Start::Someday && i.start_date.is_some_and(|d| d > day))
             .cloned()
             .collect();
@@ -130,7 +152,7 @@ impl Snapshot {
 
     pub fn anytime(&self) -> Vec<Item> {
         let someday = self.in_someday_project();
-        self.open()
+        self.shown()
             .filter(|i| i.start == Start::Anytime && i.kind != Kind::Heading && !someday(i))
             .cloned()
             .collect()
@@ -140,10 +162,10 @@ impl Snapshot {
     pub fn someday(&self) -> Vec<Item> {
         let someday = self.in_someday_project();
         let own = self
-            .open()
+            .shown()
             .filter(|i| i.start == Start::Someday && i.start_date.is_none());
         let inherited = self
-            .open()
+            .shown()
             .filter(|i| i.start == Start::Anytime && someday(i));
         own.chain(inherited)
             .filter(|i| i.kind != Kind::Heading)
@@ -177,7 +199,7 @@ impl Snapshot {
     }
 
     pub fn project_todos(&self, uuid: &str) -> Vec<Item> {
-        self.open()
+        self.shown()
             .filter(|i| i.kind == Kind::Todo)
             .filter(|i| {
                 i.project.as_ref().is_some_and(|p| p.uuid == uuid)
@@ -190,7 +212,7 @@ impl Snapshot {
     /// The projects and to-dos that sit directly in an area.
     pub fn area_items(&self, uuid: &str) -> Vec<Item> {
         let of_kind = |kind| {
-            self.open()
+            self.shown()
                 .filter(move |i| i.kind == kind && i.area.as_ref().is_some_and(|a| a.uuid == uuid))
         };
         of_kind(Kind::Project)
@@ -207,7 +229,7 @@ impl Snapshot {
     }
 
     pub fn heading_todos(&self, uuid: &str) -> impl Iterator<Item = &Item> {
-        self.open().filter(move |i| {
+        self.shown().filter(move |i| {
             i.kind == Kind::Todo && i.heading.as_ref().is_some_and(|h| h.uuid == uuid)
         })
     }
