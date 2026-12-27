@@ -67,8 +67,6 @@ impl Action {
                 | Rename
                 | Complete
                 | Cancel
-                | Copy
-                | Delete
                 | Tags
                 | Schedule(_)
                 | PickDate
@@ -443,6 +441,8 @@ const SELECTING: &[(&str, &str)] = &[
     ("move-down", "Down"),
     ("move-up", "Up"),
     ("move", "Move to…"),
+    ("delete*", "Cut"),
+    ("copy*", "Copy"),
     ("select", "Stop"),
 ];
 

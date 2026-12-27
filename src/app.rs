@@ -279,8 +279,8 @@ pub enum Confirm {
 #[derive(Clone)]
 enum Clip {
     /// It comes back out of the Trash, once.
-    Cut(Item),
-    Copy(Item),
+    Cut(Vec<Item>),
+    Copy(Vec<Item>),
 }
 
 /// The last change, for doing it again.
@@ -795,6 +795,15 @@ impl App {
             self.quit = self.esc_quits && !selecting;
         } else {
             self.pending.push(key.into());
+            // With several selected, the first d of dd is enough, as in vim.
+            if let [press] = self.pending[..]
+                && self.selection().is_some()
+                && let Match::Action(action @ (Action::Delete | Action::Copy)) =
+                    self.keys.find(&[press, press])
+            {
+                self.pending.clear();
+                return self.act(action);
+            }
             match self.keys.find(&self.pending) {
                 Match::Partial => {}
                 Match::Action(action) => {
@@ -963,7 +972,7 @@ impl App {
 
     fn perform(&mut self, action: Action) {
         if self.selection().is_some() && action.changes_one() {
-            let text = "With several selected you can only move them (esc ends it)";
+            let text = "With several selected you can only move, cut or copy them (esc ends it)";
             return self.notify(Level::Warning, text);
         }
         match action {
@@ -997,6 +1006,9 @@ impl App {
             Action::Rename => self.rename(),
             Action::Complete => self.complete(),
             Action::Cancel => self.cancel(),
+            Action::Delete | Action::Copy if self.selection().is_some() => {
+                self.take_selection(action == Action::Copy)
+            }
             Action::Delete if self.selected().is_some_and(|i| i.kind == Kind::Heading) => {
                 self.ask_delete_heading()
             }
@@ -1009,14 +1021,14 @@ impl App {
                     self.change(&item, Change::Trash, message);
                 }
             }
-            Action::Paste(side) => self.paste_item(side),
+            Action::Paste(side) => self.paste_clip(side),
             Action::Undo => self.undo(),
             Action::Repeat => self.repeat(),
             Action::LogCompleted => self.popup = Some(Popup::Confirm(Confirm::LogCompleted)),
             Action::Copy => {
                 if let Some(item) = self.editable() {
                     self.notify(Level::Info, format!("Copied '{}'", item.title));
-                    self.clip = Some(Clip::Copy(item));
+                    self.clip = Some(Clip::Copy(vec![item]));
                 }
             }
             Action::Move => self.open_move(),
@@ -1350,6 +1362,15 @@ impl App {
         self.change_and(item, change, message, false);
     }
 
+    /// The same for several items, which are undone together.
+    fn change_all(&mut self, items: &[Item], change: Change, message: String) {
+        let first = self.undos.len();
+        for item in items {
+            self.change(item, change.clone(), message.clone());
+        }
+        self.join_undos(first, message);
+    }
+
     /// `stay` keeps the item in this list even if it no longer belongs there.
     fn change_and(&mut self, item: &Item, change: Change, message: String, stay: bool) {
         let write = match writes::update(&self.snapshot, item, &change) {
@@ -1358,7 +1379,7 @@ impl App {
         };
         self.outbox.push(write);
         if change == Change::Trash {
-            self.clip = (item.kind == Kind::Todo).then(|| Clip::Cut(item.clone()));
+            self.clip = (item.kind == Kind::Todo).then(|| Clip::Cut(vec![item.clone()]));
         }
         let step = match &change {
             Change::Duplicate => self.removal(item.kind, &item.title),
@@ -1402,19 +1423,54 @@ impl App {
 
     // -- pasting --------------------------------------------------------------------
 
-    /// Put a copy, or the to-do deleted last, at the cursor.
-    fn paste_item(&mut self, side: i32) {
-        let (clip, copy) = match self.clip.clone() {
+    /// Cut or copy the selected to-dos.
+    fn take_selection(&mut self, copy: bool) {
+        let Some(items) = self.movable() else { return };
+        if copy {
+            self.anchor = None;
+            self.notify(Level::Info, format!("Copied {}", counted(&items)));
+            self.clip = Some(Clip::Copy(items));
+            return;
+        }
+        if items.iter().any(|i| i.trashed) {
+            return self.notify(Level::Warning, "It's already in the Trash");
+        }
+        if items.iter().any(|i| i.template) {
+            let text = "Repeating to-dos can only be deleted in the Things app";
+            return self.notify(Level::Warning, text);
+        }
+        self.anchor = None;
+        let message = format!("Moved {} to the Trash", counted(&items));
+        self.change_all(&items, Change::Trash, message);
+        self.clip = Some(Clip::Cut(items));
+    }
+
+    /// Put copies, or what was deleted last, at the cursor.
+    fn paste_clip(&mut self, side: i32) {
+        let (items, copy) = match self.clip.clone() {
             None => return self.notify(Level::Info, "Nothing to paste: use dd or yy first"),
-            // Only Things itself can copy all there is to these.
-            Some(Clip::Copy(item)) if item.kind == Kind::Project || item.template => {
-                let message = format!("Pasted '{}' next to the original", item.title);
-                return self.change(&item, Change::Duplicate, message);
-            }
-            Some(Clip::Copy(item)) => (item, true),
-            Some(Clip::Cut(item)) => (item, false),
+            Some(Clip::Copy(items)) => (items, true),
+            Some(Clip::Cut(items)) => (items, false),
         };
-        let Some((mut item, change)) = self.at_cursor(&clip) else {
+        let first = self.undos.len();
+        for (n, item) in items.iter().enumerate() {
+            // The cursor goes along, so the next one goes below.
+            self.paste_item(item, copy, if n == 0 { side } else { 1 });
+        }
+        if items.len() > 1 && self.undos.len() > first {
+            let message = format!("Pasted {}", counted(&items));
+            self.notify(Level::Info, message.clone());
+            self.join_undos(first, message);
+        }
+    }
+
+    fn paste_item(&mut self, clip: &Item, copy: bool, side: i32) {
+        // Only Things itself can copy all there is to these.
+        if copy && (clip.kind == Kind::Project || clip.template) {
+            let message = format!("Pasted '{}' next to the original", clip.title);
+            return self.change(clip, Change::Duplicate, message);
+        }
+        let Some((mut item, change)) = self.at_cursor(clip) else {
             return self.notify(Level::Warning, "Can't paste into this list");
         };
         if copy {
@@ -1434,7 +1490,7 @@ impl App {
                 self.outbox.extend(undo::restore(&item, change));
             }
             self.edits.restore(&item, Instant::now());
-            Step::Unpaste(Box::new(clip))
+            Step::Unpaste(Box::new(clip.clone()))
         };
         if let Some(order) = &order {
             self.put_back(order);
@@ -1568,6 +1624,14 @@ impl App {
         });
     }
 
+    /// Make one undo of all but the first `count`.
+    fn join_undos(&mut self, count: usize, label: String) {
+        let steps: Vec<Step> = self.undos.drain(count..).flat_map(|u| u.steps).collect();
+        if !steps.is_empty() {
+            self.undos.push(Undo { label, steps });
+        }
+    }
+
     /// How to remove what is about to be added.
     fn removal(&self, kind: Kind, title: &str) -> Step {
         let same = |i: &&Item| i.kind == kind && i.title == title;
@@ -1669,7 +1733,12 @@ impl App {
                 self.outbox.push(Write::Trash(item.kind, item.uuid.clone()));
                 self.edits.restore(item, now);
                 self.edits.change(&item.uuid, Change::Trash, now);
-                self.clip = Some(Clip::Cut(Item::clone(item)));
+                // Several are taken back from the last to the first.
+                let mut items = vec![Item::clone(item)];
+                if let Some(Clip::Cut(after)) = self.clip.take() {
+                    items.extend(after);
+                }
+                self.clip = Some(Clip::Cut(items));
                 Some(item.uuid.clone())
             }
             Step::Uncopy(item) => {
@@ -2205,16 +2274,7 @@ impl App {
             1 => format!("Moved to {name}"),
             count => format!("Moved {count} to-dos to {name}"),
         };
-        let first = self.undos.len();
-        for item in items {
-            self.change(item, Change::MoveTo(uuid.clone()), message.clone());
-        }
-        // Undo them together.
-        let steps = self.undos.drain(first..).flat_map(|u| u.steps).collect();
-        self.undos.push(Undo {
-            label: message,
-            steps,
-        });
+        self.change_all(items, Change::MoveTo(uuid.clone()), message);
         self.last = Some(Repeat::MoveTo { uuid, name });
     }
 
@@ -2406,6 +2466,13 @@ impl App {
             rows.push(Some(n));
         }
         rows
+    }
+}
+
+fn counted(items: &[Item]) -> String {
+    match items {
+        [item] => format!("'{}'", item.title),
+        _ => format!("{} to-dos", items.len()),
     }
 }
 

@@ -53,7 +53,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `p` / `P` | Paste the to-do you copied or deleted last below / above the cursor, also in another list. A deleted one comes back out of the Trash with everything in it, once. A copied project goes next to the original |
 | `m` | Move: pick a project or area from a list |
 | `shift+down` / `shift+up` (or `alt+j` / `alt+k`) | Move the item down / up in its list, in a project also to the next heading; a heading moves with all its to-dos; in the sidebar, an area, or a project within its area |
-| `V` | Select several: stretch with `j` / `k`, then move them up, down or with `m`; `esc` stops |
+| `V` | Select several: stretch with `j` / `k`, then move them up, down or with `m`, or cut (`d`) or copy (`y`) them all and paste them with `p`; `esc` stops |
 | `.` | Do the last change again, to the item you are on now: done, delete, schedule, tags, move and so on |
 | `u` | Undo the last change made here; again for the one before |
 | `t` | Edit tags |

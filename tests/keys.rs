@@ -979,11 +979,45 @@ fn several_items_go_to_a_project_together() {
 }
 
 #[test]
+fn several_items_are_cut_and_pasted_together() {
+    let db = full_inbox();
+    for (keys, expected, undone) in [
+        ("jVjdGp", vec!["INBOX", "C", "A", "B"], 2),
+        ("jjVkdggP", vec!["A", "B", "INBOX", "C"], 2),
+        ("VjdP", vec!["INBOX", "A", "B", "C"], 2),
+        ("jVd", vec!["INBOX", "B", "C"], 1),
+        ("VGdp", vec!["INBOX", "A", "B", "C"], 2),
+        // Undoing the paste gives it back for another one.
+        ("jVjdGpuggP", vec!["A", "B", "INBOX", "C"], 2),
+    ] {
+        let mut app = app(&db);
+        press(&mut app, &format!("gi{keys}"));
+        assert_eq!(shown(&app), expected, "{keys:?}");
+        assert!(app.selection().is_none());
+        press(&mut app, &"u".repeat(undone));
+        assert_eq!(shown(&app), ["INBOX", "A", "B", "C"], "{keys:?} undone");
+    }
+    // Into a project, under the heading at the cursor.
+    let mut app = app(&db);
+    press(&mut app, "gijVjdgplaunch\nGp");
+    assert_eq!(shown(&app), ["BRIEF", "HEAD-PREP", "VENUE", "A", "B"]);
+    // Copies stay in order too, and leave the originals.
+    press(&mut app, "giVjyGp");
+    let titles: Vec<&str> = app.items().map(|i| i.title.as_str()).collect();
+    assert_eq!(titles.len(), 4);
+    assert_eq!(titles[2..], titles[..2]);
+    // A heading can't come along.
+    let mut app = common::app(&db);
+    press(&mut app, "gplaunch\nVGd");
+    assert!(app.outbox.is_empty() && app.selection().is_some());
+}
+
+#[test]
 fn a_selection_never_changes_just_one_item() {
     let db = full_inbox();
     let mut app = app(&db);
     press(&mut app, "giVj");
-    for keys in ["dd", " ", "X", "t", "st", "D", "i", "yy", "\n"] {
+    for keys in [" ", "X", "t", "st", "D", "i", "\n"] {
         press(&mut app, keys);
         assert!(app.outbox.is_empty() && app.prompt.is_none(), "{keys:?}");
     }
