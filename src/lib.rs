@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod dates;
+pub mod editor;
 pub mod edits;
 pub mod finder;
 pub mod groups;

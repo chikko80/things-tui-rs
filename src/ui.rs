@@ -9,11 +9,11 @@ use ratatui::widgets::{Block, Clear, Paragraph, Widget, Wrap};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{
-    App, Confirm, Field, Focus, Key, Level, ListRow, MovePicker, Popup, Prompt, Toast,
+    App, Confirm, Field, Focus, Key, Level, ListRow, MovePicker, Popup, Prompt, Source, Toast,
 };
 use crate::finder::Finder;
 use crate::keys;
-use crate::model::Kind;
+use crate::model::{Item, Kind, Snapshot};
 use crate::style::{self, AMBER, BG, BLUE, FAINT, FG, MUTED, RED, RULE, SIDEBAR, Spans};
 
 const SIDEBAR_WIDTH: u16 = 34;
@@ -278,7 +278,8 @@ fn draw_list(buffer: &mut Buffer, app: &mut App, area: Rect) {
                     put(buffer, area, title_x, y, vec![line]);
                     continue;
                 }
-                let title = style::truncate(style::row_title(item), title_width);
+                let mut title = style::truncate(style::row_title(item), title_width);
+                fill_circle(&app.sources, item, &mut title);
                 put(buffer, area, title_x, y, title);
                 if place_width > 0 && !in_project {
                     let place = style::row_location(item, group);
@@ -318,9 +319,29 @@ fn scrollbar(buffer: &mut Buffer, track: Rect, scroll: usize, total: usize) {
     buffer.set_style(thumb, Style::new().bg(RULE));
 }
 
+/// Show in front of an open project how much of it is done.
+fn fill_circle(sources: &[Source], item: &Item, spans: &mut Spans) {
+    if item.kind != Kind::Project {
+        return;
+    }
+    let mut sources = sources.iter();
+    let source = sources.find(|s| matches!(&s.key, Key::Project(uuid) if *uuid == item.uuid));
+    if let (Some(source), Some(icon)) = (source, spans.first_mut()) {
+        *icon = style::source_icon(source);
+    }
+}
+
+fn card(item: &Item, snapshot: &Snapshot, sources: &[Source]) -> Vec<Line<'static>> {
+    let mut lines = style::detail_card(item, snapshot);
+    if let Some(title) = lines.first_mut() {
+        fill_circle(sources, item, &mut title.spans);
+    }
+    lines
+}
+
 fn detail_lines(app: &App) -> Vec<Line<'static>> {
     match app.selected() {
-        Some(item) => style::detail_card(item, &app.snapshot),
+        Some(item) => card(item, &app.snapshot, &app.sources),
         None => vec![Line::from("Nothing selected").fg(FAINT)],
     }
 }
@@ -518,7 +539,7 @@ fn draw_popup(frame: &mut Frame, app: &mut App, screen: Rect) {
             put(frame.buffer_mut(), inner, inner.x, inner.y + 2, answers);
         }
         Some(Popup::Details { item, scroll }) => {
-            let lines = style::detail_card(item, &app.snapshot);
+            let lines = card(item, &app.snapshot, &app.sources);
             let height = wrapped_height(&lines, 74) as u16 + 2;
             let inner = panel(frame, screen, 80, height.min(screen.height * 4 / 5));
             *scroll = scrolled(frame.buffer_mut(), inner, lines, *scroll);
@@ -597,7 +618,7 @@ fn draw_move(frame: &mut Frame, picker: &MovePicker, screen: Rect) {
     put(frame.buffer_mut(), inner, inner.x, inner.y, heading);
     let rows = matches
         .iter()
-        .map(|d| style::destination(&d.key, &d.name, &d.area));
+        .map(|d| style::destination(&d.key, &d.name, &d.area, d.progress));
     let hint = "Type to filter";
     draw_picker(frame, inner, &picker.filter, hint, picker.selected, rows);
 }

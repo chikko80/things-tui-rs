@@ -208,9 +208,14 @@ fn pie((done, all): (usize, usize)) -> &'static str {
 }
 
 pub fn source_icon(source: &Source) -> Span<'static> {
-    match source.key {
-        Key::Project(_) => span(pie(source.progress), PROJECT),
-        _ => list_icon(&source.key),
+    icon(&source.key, source.progress)
+}
+
+/// `progress` is for projects: how many to-dos are done, and how many there are.
+fn icon(key: &Key, progress: (usize, usize)) -> Span<'static> {
+    match key {
+        Key::Project(_) => span(pie(progress), PROJECT),
+        _ => list_icon(key),
     }
 }
 
@@ -342,7 +347,11 @@ pub fn row_info(item: &Item, list: &Key) -> Spans {
     }
     parts.extend(item.deadline.map(deadline_badge));
     if !item.checklist.is_empty() {
-        let done = item.checklist.iter().filter(|c| c.done).count();
+        let done = item
+            .checklist
+            .iter()
+            .filter(|c| c.status == Status::Completed)
+            .count();
         parts.push(span(
             format!("{} {done}/{}", icons().checklist, item.checklist.len()),
             MUTED,
@@ -518,10 +527,10 @@ pub fn detail_card(item: &Item, snapshot: &Snapshot) -> Vec<Line<'static>> {
     if !item.checklist.is_empty() {
         lines.push(Line::default());
         for check in &item.checklist {
-            let (icon, colour, text) = if check.done {
-                (i.done, BLUE, MUTED)
-            } else {
-                (i.todo, MUTED, FG)
+            let (icon, colour, text) = match check.status {
+                Status::Completed => (i.done, BLUE, MUTED),
+                Status::Canceled => (i.canceled, FAINT, FAINT),
+                Status::Open => (i.todo, MUTED, FG),
             };
             lines.push(Line::from(vec![
                 Span::raw(INDENT),
@@ -551,13 +560,13 @@ pub fn detail_card(item: &Item, snapshot: &Snapshot) -> Vec<Line<'static>> {
 }
 
 /// An area or project in the Move list.
-pub fn destination(key: &Key, name: &str, area: &str) -> Spans {
+pub fn destination(key: &Key, name: &str, area: &str, progress: (usize, usize)) -> Spans {
     let title = if matches!(key, Key::Area(_)) {
         bold(name, FG)
     } else {
         span(name, FG)
     };
-    let mut spans = vec![list_icon(key), Span::raw("  "), title];
+    let mut spans = vec![icon(key, progress), Span::raw("  "), title];
     if !area.is_empty() {
         spans.push(span(format!("  {area}"), FAINT));
     }
@@ -567,7 +576,12 @@ pub fn destination(key: &Key, name: &str, area: &str) -> Spans {
 /// A row of Quick Find.
 pub fn found(found: &Found) -> Spans {
     match found {
-        Found::List { key, name, area } => destination(key, name, area),
+        Found::List {
+            key,
+            name,
+            area,
+            progress,
+        } => destination(key, name, area, *progress),
         Found::Item { item, place } => {
             let mut spans = row_title(item);
             spans.push(span(format!("  {place}"), FAINT));

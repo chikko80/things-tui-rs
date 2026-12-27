@@ -44,9 +44,10 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `L` | Show in parent list |
 | `ctrl+o` / `left` | Back |
 | `gx` | Show the item in the Things app |
-| `o` / `n` | New to-do in the current list, or under the heading you are at. On an area in the sidebar: new project in it |
+| `o` / `n` | New to-do in the current list, or under the heading you are at. On an area in the sidebar: new project in it. `Buy milk #errand` adds a tag, if there is one with that name |
 | `O` | New heading at the top of the current project |
-| `i` | Rename |
+| `i` | Rename; `#tag` works here too |
+| `e` / `c` | Edit the notes / the checklist in your own editor |
 | `enter` | Open a project, or rename a to-do |
 | `space` or `x` / `X` | Done (again to reopen) / cancel |
 | `yy` | Copy, to paste with `p` as often as you like |
@@ -54,7 +55,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `p` / `P` | Paste the to-do you copied or deleted last below / above the cursor, also in another list. A deleted one comes back out of the Trash with everything in it, once. A copied project goes next to the original |
 | `m` | Move: pick a project or area from a list |
 | `shift+down` / `shift+up` (or `alt+j` / `alt+k`) | Move the item down / up in its list, in a project also to the next heading; a heading moves with all its to-dos; in the sidebar, an area, or a project within its area |
-| `V` | Select several: stretch with `j` / `k`, then move them up, down or with `m`, or cut (`d`) or copy (`y`) them all and paste them with `p`; `esc` stops |
+| `V` | Select several: stretch with `j` / `k`, then move them up, down or with `m`, mark them as done (`space`) or canceled (`X`), add tags (`t`), or cut (`d`) or copy (`y`) them all and paste them with `p`; `esc` stops |
 | `.` | Do the last change again, to the item you are on now: done, delete, schedule, tags, move and so on |
 | `u` / `ctrl+r` | Undo the last change made here, again for the one before / redo |
 | `t` | Edit tags |
@@ -98,6 +99,16 @@ delete =
 - `things-rs --keys` lists all commands with their default keys.
 - Restart the app to use the new keys. `ctrl+c` always quits, and the keys inside pop-ups are fixed.
 
+### Your editor
+
+`e` and `c` open the notes or the checklist in `$VISUAL`, `$EDITOR` or else nano. To use another one just here, put it in the same file:
+
+```
+editor = /opt/homebrew/bin/nvim
+```
+
+Save and quit to keep the change. In a checklist, each line is an entry: `- [ ] Milk`, `- [x]` if it is done, `- [-]` if it is canceled. An editor with its own window has to wait until you close the file, like `code --wait`.
+
 ### Vim keys while typing
 
 Put `vim-typing = on` in the same file to edit titles, dates and tags like in vim. You start out typing; `esc` goes to normal mode, and `esc` again cancels. `enter` saves in both.
@@ -136,7 +147,7 @@ Times are medians, from the key press to the last output of the app, so without 
 
 - `model.rs` loads the whole database into memory; `lists.rs` and `groups.rs` derive every list from that.
 - `runtime.rs` has one thread each for the keyboard, the database (it reloads when Things saves) and sending changes. The main thread only draws, and sleeps when nothing happens.
-- `app.rs` holds the state and what keys do, `keys.rs` the key map, `ui.rs` and `style.rs` the looks, `writes.rs` what is sent to Things, `server.rs` talks to its local MCP server, `finder.rs` is Quick Find, `undo.rs` is how to take changes back, `edits.rs` changes that Things hasn't saved yet.
+- `app.rs` holds the state and what keys do, `keys.rs` the key map, `ui.rs` and `style.rs` the looks, `writes.rs` what is sent to Things, `server.rs` talks to its local MCP server, `finder.rs` is Quick Find, `undo.rs` is how to take changes back, `editor.rs` opens your editor, `edits.rs` changes that Things hasn't saved yet.
 
 Things doesn't confirm changes, so the app shows a change right away and holds on to it for five seconds while it watches the database. After that, the database has the last word.
 

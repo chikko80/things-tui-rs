@@ -22,6 +22,7 @@ use ratatui::crossterm::terminal::{
 use ratatui::crossterm::{cursor, execute, queue};
 
 use crate::app::{App, Level};
+use crate::editor;
 use crate::edits::HOLD;
 use crate::keys::Keymap;
 use crate::model::{self, Snapshot};
@@ -34,7 +35,8 @@ const POLL: Duration = Duration::from_secs(1);
 const WATCH_POLL: Duration = Duration::from_millis(50);
 
 pub enum Message {
-    Input(Event),
+    /// All that was typed since the last time.
+    Input(Vec<Event>),
     InputClosed,
     Loaded(Arc<Snapshot>),
     Failed(String),
@@ -112,20 +114,40 @@ fn writer(
     out: Sender<Message>,
 ) {
     for change in changes {
-        if let Err(e) = things.send(&change) {
-            let _ = out.send(Message::WriteFailed(e));
+        let text = Some(editor::path()).filter(|p| change.from_editor() && p.exists());
+        match (things.send(&change), text) {
+            (Ok(()), None) => {}
+            (Ok(()), Some(path)) => {
+                let _ = std::fs::remove_file(path);
+            }
+            (Err(e), text) => {
+                let text = text.map(|p| format!(". Your text is in {}", p.display()));
+                let error = e + &text.unwrap_or_default();
+                let _ = out.send(Message::WriteFailed(error));
+            }
         }
         let _ = requests.send(Request::Watch);
     }
 }
 
-fn keyboard(out: Sender<Message>) {
-    while let Ok(event) = event::read() {
-        if out.send(Message::Input(event)).is_err() {
+/// Reads on only once the main thread is `ready`: what is typed in the user's
+/// editor isn't for us.
+fn keyboard(out: Sender<Message>, ready: Receiver<()>) {
+    while let Ok(events) = typed() {
+        if out.send(Message::Input(events)).is_err() || ready.recv().is_err() {
             return;
         }
     }
     let _ = out.send(Message::InputClosed);
+}
+
+/// Wait for a key, and take all others that are there already.
+fn typed() -> io::Result<Vec<Event>> {
+    let mut events = vec![event::read()?];
+    while event::poll(Duration::ZERO)? {
+        events.push(event::read()?);
+    }
+    Ok(events)
 }
 
 type Screen = Terminal<CrosstermBackend<BufWriter<Stdout>>>;
@@ -180,6 +202,7 @@ pub fn run(
     let (out, messages) = channel();
     let (reload, requests) = channel();
     let (changes, queue) = channel();
+    let (handled, ready) = channel();
     let (loaded, failed) = (out.clone(), out.clone());
     thread::spawn(move || loader(&path, requests, loaded));
     let after_write = reload.clone();
@@ -187,7 +210,7 @@ pub fn run(
 
     let _guard = Guard;
     let mut screen = enter()?;
-    thread::spawn(move || keyboard(out));
+    thread::spawn(move || keyboard(out, ready));
 
     let mut app = App::new(Arc::default());
     app.loading = true;
@@ -215,11 +238,13 @@ pub fn run(
             }
             None => messages.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
+        let mut typed = false;
         match message {
             // Take everything that is waiting before drawing once, so a held
             // key can't fall behind.
             Ok(message) => {
                 for message in std::iter::once(message).chain(messages.try_iter()) {
+                    typed |= matches!(message, Message::Input(_));
                     dirty |= receive(&mut app, message);
                     if app.quit {
                         break;
@@ -228,6 +253,31 @@ pub fn run(
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
+        }
+        if let Some(edit) = app.wants_edit.take() {
+            let command = editor::command(app.keys.editor.as_deref());
+            restore();
+            let path = editor::path();
+            let result = editor::edit(&command, &path, &edit.text);
+            screen = enter()?;
+            // What Things saved in the meantime.
+            for message in messages.try_iter() {
+                receive(&mut app, message);
+            }
+            let needed = match result {
+                Ok(text) => app.edited(edit, text),
+                Err(e) => {
+                    app.notify(Level::Error, e);
+                    false
+                }
+            };
+            if !needed {
+                let _ = std::fs::remove_file(path);
+            }
+            dirty = true;
+        }
+        if typed {
+            let _ = handled.send(());
         }
         dirty |= app.expire_toast();
         for change in app.outbox.drain(..) {
@@ -259,7 +309,16 @@ pub fn run(
 
 fn receive(app: &mut App, message: Message) -> bool {
     match message {
-        Message::Input(event) => return app.handle(event),
+        Message::Input(events) => {
+            let mut dirty = false;
+            for event in events {
+                dirty |= app.handle(event);
+                if app.quit || app.wants_edit.is_some() {
+                    break;
+                }
+            }
+            return dirty;
+        }
         Message::InputClosed => app.quit = true,
         Message::Loaded(snapshot) => app.set_snapshot(snapshot),
         Message::Failed(text) => app.notify(Level::Error, text),

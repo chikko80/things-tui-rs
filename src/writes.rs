@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::process::Command;
 
-use crate::model::{Check, Item, Kind, Link, Snapshot, Start, today};
+use crate::model::{Check, Item, Kind, Link, Snapshot, Start, Status, today};
 use crate::server;
 
 /// An item for the server: its type and ID.
@@ -59,7 +59,7 @@ pub enum Write {
         headings: Vec<Entry>,
         project: String,
     },
-    /// Set an item back to what it was.
+    /// Set an item back to what it was, or to what the URL scheme can't.
     Restore {
         item: Entry,
         attributes: Vec<(&'static str, Value)>,
@@ -110,10 +110,14 @@ impl Value {
             Value::Yes(yes) => yes.to_string(),
             Value::Checklist(checks) => {
                 let one = |c: &Check| {
+                    let canceled = match c.status {
+                        Status::Canceled => r#","canceled":true"#,
+                        _ => "",
+                    };
                     format!(
-                        r#"{{"type":"checklist-item","attributes":{{"title":{},"completed":{}}}}}"#,
+                        r#"{{"type":"checklist-item","attributes":{{"title":{},"completed":{}{canceled}}}}}"#,
                         json(&c.title),
-                        c.done
+                        c.status == Status::Completed
                     )
                 };
                 let checks: Vec<String> = checks.iter().map(one).collect();
@@ -129,6 +133,14 @@ pub enum ListName {
     Builtin(&'static str),
     Project(String),
     Area(String),
+}
+
+impl Write {
+    /// Has text from the editor, which mustn't get lost.
+    pub fn from_editor(&self) -> bool {
+        let typed = |name: &str| matches!(name, NOTES | CHECKLIST);
+        matches!(self, Write::Restore { attributes, .. } if attributes.iter().any(|a| typed(a.0)))
+    }
 }
 
 /// Passes changes to Things. Tests replace it, so they can't reach the real app.
@@ -294,9 +306,9 @@ fn with_attributes((kind, id): &Entry, operation: &str, attributes: &[(&str, Val
 pub fn copy(item: &Item) -> Write {
     let mut attributes = vec![
         ("title", item.title.clone().into()),
-        ("notes", item.notes.clone().into()),
+        notes(&item.notes),
         ("tags", item.tags.clone().into()),
-        ("checklist-items", Value::Checklist(item.checklist.clone())),
+        checklist(&item.checklist),
     ];
     if let Some(day) = item.deadline {
         attributes.push(("deadline", day.to_string().into()));
@@ -309,6 +321,17 @@ pub fn copy(item: &Item) -> Write {
         id: item.uuid.clone(),
         attributes,
     }
+}
+
+const NOTES: &str = "notes";
+const CHECKLIST: &str = "checklist-items";
+
+pub fn notes(text: &str) -> (&'static str, Value) {
+    (NOTES, Value::Text(text.into()))
+}
+
+pub fn checklist(checks: &[Check]) -> (&'static str, Value) {
+    (CHECKLIST, Value::Checklist(checks.into()))
 }
 
 /// The heading, project or area an item is in, for the server.
@@ -443,6 +466,9 @@ pub enum Change {
     When(String),
     Deadline(String),
     Tags(Vec<String>),
+    /// These two go out as `Write::Restore`: a link can't be that long.
+    Notes(String),
+    Checklist(Vec<Check>),
     Completed(bool),
     Canceled,
     MoveTo(String),
@@ -467,7 +493,9 @@ impl Change {
             Change::Canceled => ("canceled", "true".into()),
             Change::MoveTo(uuid) => ("list-id", uuid.clone()),
             Change::Duplicate => ("duplicate", "true".into()),
-            Change::Trash | Change::Under { .. } => return None,
+            Change::Trash | Change::Under { .. } | Change::Notes(_) | Change::Checklist(_) => {
+                return None;
+            }
         })
     }
 
@@ -498,9 +526,17 @@ pub fn update(snapshot: &Snapshot, item: &Item, change: &Change) -> Result<Write
         Kind::Project => "update-project",
         Kind::Heading => return Err("Only to-dos and projects can be changed this way".into()),
     };
+    let set = |attribute| {
+        Ok(Write::Restore {
+            item: entry(item),
+            attributes: vec![attribute],
+        })
+    };
     let param = match (change.param(), change) {
         (Some(param), _) => param,
         (None, Change::Trash) => return Ok(Write::Trash(item.kind, item.uuid.clone())),
+        (None, Change::Notes(text)) => return set(notes(text)),
+        (None, Change::Checklist(checks)) => return set(checklist(checks)),
         (None, _) => return Err("This can't be sent as a link".into()),
     };
     let token = snapshot.settings.token.clone().ok_or(
@@ -520,8 +556,17 @@ pub enum Target {
     Heading { heading: String, project: String },
 }
 
-pub fn add_todo(title: &str, target: &Target) -> String {
+/// The parameters of a new to-do or project.
+fn named<'a>(title: &str, tags: &[String]) -> Params<'a> {
     let mut params: Params = vec![("title", title.into())];
+    if !tags.is_empty() {
+        params.push(("tags", tags.join(",")));
+    }
+    params
+}
+
+pub fn add_todo(title: &str, tags: &[String], target: &Target) -> String {
+    let mut params = named(title, tags);
     match target {
         Target::Inbox => {}
         Target::When(when) => params.push(("when", when.to_string())),
@@ -534,8 +579,9 @@ pub fn add_todo(title: &str, target: &Target) -> String {
     url("add", &params)
 }
 
-pub fn add_project(title: &str, area: &str) -> String {
-    let params = [("title", title.into()), ("area-id", area.into())];
+pub fn add_project(title: &str, tags: &[String], area: &str) -> String {
+    let mut params = named(title, tags);
+    params.push(("area-id", area.into()));
     url("add-project", &params)
 }
 

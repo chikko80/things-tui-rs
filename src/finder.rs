@@ -12,6 +12,7 @@ pub enum Found {
         key: Key,
         name: String,
         area: String,
+        progress: (usize, usize),
     },
     /// A to-do or heading, and where it is.
     Item { item: Box<Item>, place: String },
@@ -118,6 +119,7 @@ fn find(query: &str, sources: &[Source], snapshot: &Snapshot) -> Vec<Found> {
         key: source.key.clone(),
         name: source.label.clone(),
         area: area_of(source),
+        progress: source.progress,
     };
     let lists = || sources.iter().filter(|s| s.key != Key::LogCompleted);
     if words.is_empty() {

@@ -106,6 +106,8 @@ pub fn restore(item: &Item, change: &Change) -> Vec<Write> {
     match change {
         Change::Title(_) => set(vec![("title", item.title.clone().into())]),
         Change::Tags(_) => set(vec![("tags", item.tags.clone().into())]),
+        Change::Notes(_) => set(vec![writes::notes(&item.notes)]),
+        Change::Checklist(_) => set(vec![writes::checklist(&item.checklist)]),
         Change::Deadline(_) => {
             let day = item.deadline.map_or(String::new(), |d| d.to_string());
             set(vec![("deadline", day.into())])

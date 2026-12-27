@@ -52,9 +52,17 @@ impl Edits {
         self.changes.push((uuid.into(), change, now + HOLD));
     }
 
-    pub fn add(&mut self, base: &Snapshot, title: &str, target: &Target, now: Instant) {
+    pub fn add(
+        &mut self,
+        base: &Snapshot,
+        title: &str,
+        tags: Vec<String>,
+        target: &Target,
+        now: Instant,
+    ) {
         self.count += 1;
         let mut item = blank(format!("{NEW}{}", self.count), title);
+        item.tags = tags;
         match target {
             Target::Inbox => {}
             Target::When(when) => apply(base, &mut item, &Change::When(when.to_string())),
@@ -225,6 +233,8 @@ pub fn apply(base: &Snapshot, item: &mut Item, change: &Change) {
     match change {
         Change::Title(title) => item.title = title.clone(),
         Change::Tags(tags) => item.tags = tags.clone(),
+        Change::Notes(notes) => item.notes = notes.clone(),
+        Change::Checklist(checks) => item.checklist = checks.clone(),
         Change::Deadline(day) => item.deadline = day.parse().ok().or(item.deadline),
         Change::Completed(done) => {
             item.status = if *done {

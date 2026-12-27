@@ -187,6 +187,13 @@ fn a_projects_circle_fills_up() {
             lines.join("\n")
         );
         assert!(lines[1].contains(&format!("{icon} Launch")), "{}", lines[1]);
+        // Also as a row, in its details, in Quick Find and in the move list.
+        for (keys, count) in [("gpwork\n", 3), ("/laun", 1), ("\x1bgtm", 1)] {
+            press(&mut app, keys);
+            let lines = screen(&mut app, 110, 40).join("\n");
+            let found = lines.matches(&format!("{icon}  Launch")).count();
+            assert!(found >= count, "{done} {keys:?}:\n{lines}");
+        }
     }
 }
 
@@ -197,7 +204,7 @@ fn the_move_list_shows_where_projects_are() {
     press(&mut app, "m");
     let lines = screen(&mut app, 100, 24);
     line(&lines, "Move Write brief to…");
-    line(&lines, "◔  Launch  Work");
+    line(&lines, "○  Launch  Work");
 }
 
 #[test]
@@ -315,7 +322,7 @@ fn quick_find_and_deleting_a_heading_say_what_they_do() {
     press(&mut app, "/launch");
     let lines = screen(&mut app, 110, 40);
     println!("{}", lines.join("\n"));
-    line(&lines, "◔  Launch  Work");
+    line(&lines, "○  Launch  Work");
     line(&lines, "☐  Book venue  Launch › Prep");
     line(&lines, "Show all matches for “launch” as a list");
     assert!(lines[39].starts_with(" enter Open"));

@@ -13,6 +13,7 @@ use ratatui::crossterm::event::{
 use ratatui::layout::{Position, Rect};
 
 use crate::dates;
+use crate::editor;
 use crate::edits::{self, Edits};
 use crate::finder::{self, Finder, Found};
 use crate::groups::{self, Group};
@@ -142,10 +143,15 @@ enum Ask {
     Rename(Item),
     When(Item),
     Deadline(Item),
-    Tags(Item),
+    /// Sets the tags of one, or adds some to several.
+    Tags(Vec<Item>),
     Jump,
-    NewHeading { project: String },
-    NewProject { area: String },
+    NewHeading {
+        project: String,
+    },
+    NewProject {
+        area: String,
+    },
 }
 
 /// A line of text being typed.
@@ -244,6 +250,14 @@ pub struct Destination {
     pub key: Key,
     pub name: String,
     pub area: String,
+    pub progress: (usize, usize),
+}
+
+/// A text of an item to change in the user's editor.
+pub struct Edit {
+    uuid: String,
+    checklist: bool,
+    pub text: String,
 }
 
 pub struct MovePicker {
@@ -373,6 +387,7 @@ pub struct App {
     pub areas: Areas,
     pub outbox: Vec<Write>,
     pub wants_reload: bool,
+    pub wants_edit: Option<Edit>,
     /// Areas whose projects are hidden in the sidebar, and headings whose
     /// to-dos are hidden in their project.
     pub folded: BTreeSet<String>,
@@ -426,6 +441,7 @@ impl App {
             areas: Areas::default(),
             outbox: Vec::new(),
             wants_reload: false,
+            wants_edit: None,
             folded: BTreeSet::new(),
             folds_changed: false,
             quit: false,
@@ -983,7 +999,7 @@ impl App {
 
     fn perform(&mut self, action: Action) {
         if self.selection().is_some() && action.changes_one() {
-            let text = "With several selected you can only move, cut or copy them (esc ends it)";
+            let text = "This is only for one at a time (esc ends the selection)";
             return self.notify(Level::Warning, text);
         }
         match action {
@@ -1016,6 +1032,8 @@ impl App {
             Action::New => self.new_todo(),
             Action::NewHeading => self.new_heading(),
             Action::Rename => self.rename(),
+            Action::EditNotes => self.edit_text(false),
+            Action::EditChecklist => self.edit_text(true),
             Action::Complete => self.complete(),
             Action::Cancel => self.cancel(),
             Action::Delete | Action::Copy if self.selection().is_some() => {
@@ -1394,11 +1412,16 @@ impl App {
         self.change_and(item, change, message, false);
     }
 
-    /// The same for several items, which are undone together.
-    fn change_all(&mut self, items: &[Item], change: Change, message: String) {
+    /// The same for several items, which are undone together: all or none.
+    fn change_all(&mut self, items: &[Item], change: impl Fn(&Item) -> Change, message: String) {
+        let problem = |i: &Item| writes::update(&self.snapshot, i, &change(i)).err();
+        if let Some(problem) = items.iter().find_map(problem) {
+            return self.notify(Level::Error, problem);
+        }
+        self.anchor = None;
         let first = self.undos.len();
         for item in items {
-            self.change(item, change.clone(), message.clone());
+            self.change(item, change(item), message.clone());
         }
         self.join_undos(first, message);
     }
@@ -1475,9 +1498,8 @@ impl App {
             let text = "Repeating to-dos can only be deleted in the Things app";
             return self.notify(Level::Warning, text);
         }
-        self.anchor = None;
         let message = format!("Moved {} to the Trash", counted(&items));
-        self.change_all(&items, Change::Trash, message);
+        self.change_all(&items, |_| Change::Trash, message);
         self.clip = Some(Clip::Cut(items));
     }
 
@@ -1989,11 +2011,15 @@ impl App {
     }
 
     fn complete(&mut self) {
-        let Some(item) = self.editable() else { return };
-        let reopen = item.status == Status::Completed;
+        let Some(mut items) = self.changeable() else {
+            return;
+        };
+        let done = |i: &Item| i.status == Status::Completed;
+        let reopen = items.iter().all(done);
+        items.retain(|i| done(i) == reopen);
         let verb = if reopen { "Reopened" } else { "Completed" };
-        let message = format!("{verb} '{}'", item.title);
-        self.change(&item, Change::Completed(!reopen), message);
+        let message = format!("{verb} {}", counted(&items));
+        self.change_all(&items, |_| Change::Completed(!reopen), message);
     }
 
     /// Move the selected item past its neighbour.
@@ -2337,9 +2363,11 @@ impl App {
     }
 
     fn cancel(&mut self) {
-        let Some(item) = self.editable() else { return };
-        let message = format!("Canceled '{}'", item.title);
-        self.change(&item, Change::Canceled, message);
+        let Some(items) = self.changeable() else {
+            return;
+        };
+        let message = format!("Canceled {}", counted(&items));
+        self.change_all(&items, |_| Change::Canceled, message);
     }
 
     fn schedule(&mut self, when: &str) {
@@ -2371,6 +2399,14 @@ impl App {
         self.change(item, Change::Deadline(day.to_string()), message);
     }
 
+    /// What a change that works for several is about, unless something can't be changed.
+    fn changeable(&mut self) -> Option<Vec<Item>> {
+        match self.selection() {
+            Some(_) => self.movable(),
+            None => self.editable().map(|item| vec![item]),
+        }
+    }
+
     /// The to-dos to move to another list, unless there is something else among them.
     fn movable(&mut self) -> Option<Vec<Item>> {
         self.editable()?;
@@ -2378,7 +2414,7 @@ impl App {
         let problem = if items.iter().any(|i| edits::is_new(&i.uuid)) {
             "Things is still saving this, try again"
         } else if items.iter().any(|i| i.kind != Kind::Todo) {
-            "Only to-dos can be moved this way"
+            "This only works with to-dos"
         } else {
             return Some(items);
         };
@@ -2388,6 +2424,7 @@ impl App {
 
     fn open_move(&mut self) {
         let Some(items) = self.movable() else { return };
+        let progress = self.snapshot.progress();
         let mut destinations: Vec<Destination> = self
             .snapshot
             .areas
@@ -2396,6 +2433,7 @@ impl App {
                 key: Key::Area(a.uuid.clone()),
                 name: a.title.clone(),
                 area: String::new(),
+                progress: (0, 0),
             })
             .collect();
         destinations.extend(self.snapshot.projects().map(|p| {
@@ -2404,6 +2442,7 @@ impl App {
                 key: Key::Project(p.uuid.clone()),
                 name: p.title.clone(),
                 area: area.unwrap_or_default(),
+                progress: progress.get(&p.uuid[..]).copied().unwrap_or_default(),
             }
         }));
         self.popup = Some(Popup::Move(MovePicker {
@@ -2432,12 +2471,11 @@ impl App {
     }
 
     fn move_to(&mut self, items: &[Item], uuid: String, name: String) {
-        self.anchor = None;
         let message = match items.len() {
             1 => format!("Moved to {name}"),
             count => format!("Moved {count} to-dos to {name}"),
         };
-        self.change_all(items, Change::MoveTo(uuid.clone()), message);
+        self.change_all(items, |_| Change::MoveTo(uuid.clone()), message);
         self.last = Some(Repeat::MoveTo { uuid, name });
     }
 
@@ -2449,7 +2487,7 @@ impl App {
                 "today, tmw, fri, +3, evening, someday, 2026-11-15, or with a time: tmw@10:00"
             }
             Ask::Deadline(_) => "tmw, fri, +3 or 2026-11-15",
-            Ask::New => "leave empty for a line",
+            Ask::New => "leave empty for a line; #tag adds a tag",
             _ => "",
         };
         let field = Field::new(value.into());
@@ -2518,27 +2556,84 @@ impl App {
     }
 
     fn edit_tags(&mut self) {
-        if let Some(item) = self.editable() {
-            let question = format!(
-                "Tags for '{}' (comma-separated; must already exist)",
-                item.title
-            );
-            let value = item.tags.join(", ");
-            self.ask(Ask::Tags(item), question, &value);
+        let Some(items) = self.changeable() else {
+            return;
+        };
+        let (what, value) = match &items[..] {
+            [item] => ("Tags for", item.tags.join(", ")),
+            _ => ("Tags to add to", String::new()),
+        };
+        let what = format!("{what} {}", counted(&items));
+        let question = format!("{what} (comma-separated; must already exist)");
+        self.ask(Ask::Tags(items), question, &value);
+    }
+
+    /// Have the notes or the checklist changed in the user's editor.
+    fn edit_text(&mut self, checklist: bool) {
+        let Some(item) = self.editable() else { return };
+        if checklist && item.kind != Kind::Todo {
+            return self.notify(Level::Warning, "Only to-dos have a checklist");
         }
+        self.wants_edit = Some(Edit {
+            text: match checklist {
+                true => editor::checklist(&item.checklist),
+                false => item.notes,
+            },
+            uuid: item.uuid,
+            checklist,
+        });
+    }
+
+    /// The user is done with it. True if the text is still needed.
+    pub fn edited(&mut self, edit: Edit, text: String) -> bool {
+        // It can have changed in Things too: undoing brings that back.
+        let Some(item) = self.snapshot.get(&edit.uuid).cloned() else {
+            let path = editor::path();
+            let text = format!("It's gone from Things. Your text is in {}", path.display());
+            self.notify(Level::Error, text);
+            return true;
+        };
+        let checks = editor::parse_checklist(&text);
+        let (same, change, what) = match edit.checklist {
+            true => (
+                checks == item.checklist,
+                Change::Checklist(checks),
+                "checklist",
+            ),
+            false => (text == item.notes, Change::Notes(text), "notes"),
+        };
+        if same {
+            self.notify(Level::Info, "Nothing changed");
+            return false;
+        }
+        // This text fits only one item.
+        self.last = None;
+        let message = format!("Changed the {what} of '{}'", item.title);
+        self.change(&item, change, message);
+        true
     }
 
     fn answer(&mut self, ask: Ask, text: String) {
-        if text.is_empty() && !matches!(ask, Ask::Tags(_) | Ask::New) {
+        let can_be_empty = match &ask {
+            Ask::Tags(items) => items.len() == 1,
+            Ask::New => true,
+            _ => false,
+        };
+        if text.is_empty() && !can_be_empty {
             return;
         }
-        let action = match ask {
+        let action = match &ask {
             Ask::When(_) => Some(Action::PickDate),
             Ask::Deadline(_) => Some(Action::Deadline),
-            Ask::Tags(_) => Some(Action::Tags),
+            Ask::Tags(items) if items.len() == 1 => Some(Action::Tags),
             Ask::Jump => None,
             // A name fits only one item, and `.` shouldn't do what came before it.
-            Ask::New | Ask::Rename(_) | Ask::NewHeading { .. } | Ask::NewProject { .. } => {
+            // Tags for several are added, but for one they would replace its own.
+            Ask::New
+            | Ask::Rename(_)
+            | Ask::Tags(_)
+            | Ask::NewHeading { .. }
+            | Ask::NewProject { .. } => {
                 self.last = None;
                 None
             }
@@ -2548,6 +2643,7 @@ impl App {
         }
         match ask {
             Ask::New => {
+                let (text, tags) = self.snapshot.split_tags(&text);
                 if let Some(target) = self.target() {
                     if let Target::Heading { heading, .. } = &target {
                         self.unfold(heading);
@@ -2559,15 +2655,25 @@ impl App {
                     let step = self.removal(Kind::Todo, &text, None);
                     self.remember(&message, step);
                     self.outbox
-                        .push(Write::Url(writes::add_todo(&text, &target)));
-                    self.edits.add(&self.base, &text, &target, Instant::now());
+                        .push(Write::Url(writes::add_todo(&text, &tags, &target)));
+                    self.edits
+                        .add(&self.base, &text, tags, &target, Instant::now());
                     self.rebuild();
                     self.notify(Level::Info, message);
                 }
             }
             Ask::Rename(item) => {
-                let message = format!("Renamed to '{text}'");
-                self.change(&item, Change::Title(text), message);
+                let (title, tags) = self.snapshot.split_tags(&text);
+                let message = format!("Renamed to '{title}'");
+                let first = self.undos.len();
+                if title != item.title || tags.is_empty() {
+                    self.change(&item, Change::Title(title), message.clone());
+                }
+                if !tags.is_empty() {
+                    let tags = with_tags(&item, &tags);
+                    self.change(&item, Change::Tags(tags), message.clone());
+                }
+                self.join_undos(first, message);
             }
             Ask::When(item) => match dates::when(&text, today()) {
                 Ok((when, label)) => {
@@ -2581,7 +2687,7 @@ impl App {
                 let message = format!("Deadline {text}");
                 self.change(&item, Change::Deadline(text), message);
             }
-            Ask::Tags(item) => {
+            Ask::Tags(items) => {
                 let tags: Vec<String> = text
                     .split(',')
                     .map(|t| t.trim().trim_start_matches('#').to_string())
@@ -2592,7 +2698,12 @@ impl App {
                 } else {
                     style::hashtags(&tags, " ")
                 };
-                self.change(&item, Change::Tags(tags), format!("Tags: {shown}"));
+                let one = items.len() == 1;
+                let change = |item: &Item| match one {
+                    true => Change::Tags(tags.clone()),
+                    false => Change::Tags(with_tags(item, &tags)),
+                };
+                self.change_all(&items, change, format!("Tags: {shown}"));
             }
             Ask::Jump => self.jump(&text),
             Ask::NewHeading { project } => {
@@ -2604,12 +2715,13 @@ impl App {
                 self.outbox.push(write);
             }
             Ask::NewProject { area } => {
+                let (text, tags) = self.snapshot.split_tags(&text);
                 let step = self.removal(Kind::Project, &text, None);
                 self.remember(&format!("Added project '{text}'"), step);
                 self.notify(Level::Info, format!("Added project '{text}'"));
                 self.unfold(&area);
                 self.outbox
-                    .push(Write::Url(writes::add_project(&text, &area)));
+                    .push(Write::Url(writes::add_project(&text, &tags, &area)));
             }
         }
     }
@@ -2631,6 +2743,13 @@ impl App {
         }
         rows
     }
+}
+
+/// The tags of an item and some more.
+fn with_tags(item: &Item, more: &[String]) -> Vec<String> {
+    let mut tags = item.tags.clone();
+    tags.extend(more.iter().filter(|t| !item.tags.contains(t)).cloned());
+    tags
 }
 
 fn counted(items: &[Item]) -> String {

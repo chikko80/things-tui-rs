@@ -1015,10 +1015,11 @@ fn a_selection_never_changes_just_one_item() {
     let db = full_inbox();
     let mut app = app(&db);
     press(&mut app, "giVj");
-    for keys in [" ", "X", "t", "st", "D", "i", "\n"] {
+    for keys in ["e", "c", "st", "D", "i", "\n"] {
         press(&mut app, keys);
         assert!(app.outbox.is_empty() && app.prompt.is_none(), "{keys:?}");
     }
+    assert!(app.wants_edit.is_none());
     press(&mut app, "\x1b");
     assert!(app.selection().is_none());
     press(&mut app, "V");
@@ -1639,6 +1640,165 @@ fn braces_jump_between_headings() {
         assert_eq!(selected(&app), expected, "{keys}");
     }
     assert!(app.outbox.is_empty());
+}
+
+#[test]
+fn several_can_be_done_canceled_and_tagged() {
+    let db = Db::new();
+    for (keys, change) in [("Vj ", "completed=true"), ("VjX", "canceled=true")] {
+        let mut app = app(&db);
+        press(&mut app, keys);
+        assert_eq!(app.outbox.len(), 2, "{keys}");
+        assert_eq!(url(&app.outbox[0]), update("BRIEF", change));
+        assert_eq!(url(&app.outbox[1]), update("VENUE", change));
+        assert!(app.selection().is_none());
+        let open = |app: &App| app.items().filter(|i| i.status == Status::Open).count();
+        assert_eq!(open(&app), 2);
+        press(&mut app, "u");
+        assert_eq!(open(&app), 4, "{keys}: it was one change");
+        press(&mut app, "^r");
+        assert_eq!(open(&app), 2);
+    }
+    // What is done already stays done, unless all of it is.
+    let mut app = app(&db);
+    press(&mut app, " ggVj ");
+    assert_eq!(app.outbox.len(), 2);
+    press(&mut app, "ggVj ");
+    let sent: Vec<&str> = app.outbox[2..].iter().map(url).collect();
+    let reopened = |uuid| update(uuid, "completed=false");
+    assert_eq!(sent, [reopened("BRIEF"), reopened("VENUE")]);
+
+    // Tags are added to what each has, and nothing else gets them with a dot.
+    let mut app = common::app(&db);
+    press(&mut app, "jVjtchores, errand\n");
+    let tags = |app: &App, uuid: &str| app.snapshot.get(uuid).unwrap().tags.clone();
+    assert_eq!(tags(&app, "VENUE"), ["chores", "errand"]);
+    assert_eq!(tags(&app, "MILK"), ["errand", "chores"]);
+    press(&mut app, "G.");
+    assert_eq!(app.outbox.len(), 2);
+    press(&mut app, "u");
+    assert!(tags(&app, "VENUE").is_empty());
+    let sent = app.outbox.len();
+    press(&mut app, "ggVjt\n");
+    assert_eq!(app.outbox.len(), sent, "no tags to add");
+
+    // All or none: the second one repeats.
+    let mut app = common::app(&db);
+    press(&mut app, "gu");
+    assert!(shown(&app).contains(&"BINS") && shown(&app).contains(&"LATER"));
+    press(&mut app, "VG ");
+    assert!(app.outbox.is_empty());
+    assert_eq!(app.toast.as_ref().unwrap().level, Level::Error);
+}
+
+#[test]
+fn tags_can_be_typed_in_a_title() {
+    let db = Db::new();
+    db.run("INSERT INTO TMTag VALUES ('T3', 'errand for mum', 3)", []);
+    for (typed, title, tags) in [
+        ("Tea #errand", "Tea", "errand"),
+        ("Tea #ERRAND  now #chores", "Tea now", "errand,chores"),
+        ("#errand for mum Tea", "Tea", "errand for mum"),
+        ("Tea #errand #errand", "Tea", "errand"),
+        ("Fix #42", "Fix #42", ""),
+        ("Tea #errands", "Tea #errands", ""),
+        ("C#errand", "C#errand", ""),
+        ("#errand", "#errand", ""),
+        ("#", "#", ""),
+    ] {
+        let split = db.load().split_tags(typed);
+        assert_eq!(
+            (split.0.as_str(), split.1.join(",").as_str()),
+            (title, tags),
+            "{typed}"
+        );
+    }
+    let mut app = app(&db);
+    press(&mut app, "oTea #errand\n");
+    let new = url(&app.outbox[0]);
+    assert!(
+        new.starts_with("things:///add?title=Tea&tags=errand&"),
+        "{new}"
+    );
+    let shown = app.items().find(|i| i.title == "Tea").unwrap();
+    assert_eq!(shown.tags, ["errand"]);
+
+    // Renaming adds it to the ones there are. Both are undone at once.
+    let mut app = common::app(&db);
+    press(&mut app, "jji now #errand for mum\n");
+    let milk = |app: &App| app.snapshot.get("MILK").unwrap().clone();
+    assert_eq!(milk(&app).title, "Buy milk now");
+    assert_eq!(milk(&app).tags, ["errand", "chores", "errand for mum"]);
+    press(&mut app, "u");
+    assert_eq!(milk(&app).title, "Buy milk");
+    assert_eq!(milk(&app).tags, ["errand", "chores"]);
+
+    let mut app = common::app(&db);
+    press(&mut app, "gpwork\nhnBig #errand\n");
+    assert_eq!(
+        only_url(&app),
+        "things:///add-project?title=Big&tags=errand&area-id=AREA-WORK"
+    );
+}
+
+#[test]
+fn notes_and_checklists_are_changed_in_your_editor() {
+    let db = Db::new();
+    db.run("UPDATE TMTask SET notes = 'old' WHERE uuid = 'BRIEF'", []);
+    let mut app = app(&db);
+    let brief = |app: &App| app.snapshot.get("BRIEF").unwrap().clone();
+    let sent = |app: &App| match app.outbox.last() {
+        Some(write @ Write::Restore { item, attributes }) => {
+            assert!(write.from_editor());
+            writes::restore(item, attributes)
+        }
+        other => panic!("{other:?}"),
+    };
+    press(&mut app, "e");
+    let edit = app.wants_edit.take().unwrap();
+    assert_eq!(edit.text, "old");
+    assert!(app.edited(edit, "new\n\"line\"".into()));
+    assert_eq!(brief(&app).notes, "new\n\"line\"");
+    assert!(sent(&app).ends_with(r#""attributes":{"notes":"new\u000a\"line\""}}]}"#));
+    press(&mut app, "u");
+    assert_eq!(brief(&app).notes, "old");
+    assert!(sent(&app).ends_with(r#"{"notes":"old"}}]}"#));
+    press(&mut app, "^r");
+    assert_eq!(brief(&app).notes, "new\n\"line\"");
+
+    press(&mut app, "c");
+    let edit = app.wants_edit.take().unwrap();
+    assert_eq!(edit.text, "- [x] Outline\n- [ ] Draft");
+    assert!(app.edited(edit, "- [x] Outline\n- [-] Draft\nSend it".into()));
+    assert_eq!(brief(&app).checklist.len(), 3);
+    let sent = sent(&app);
+    for part in [
+        r#"{"title":"Outline","completed":true}"#,
+        r#"{"title":"Draft","completed":false,"canceled":true}"#,
+        r#"{"title":"Send it","completed":false}"#,
+    ] {
+        assert!(sent.contains(part), "{sent}");
+    }
+    press(&mut app, "u");
+    assert_eq!(brief(&app).checklist.len(), 2);
+
+    // Without a change, nothing is sent.
+    let sent = app.outbox.len();
+    for key in ["e", "c", "jc"] {
+        press(&mut app, key);
+        let edit = app.wants_edit.take().unwrap();
+        let text = edit.text.clone();
+        assert!(!app.edited(edit, text), "{key}");
+    }
+    press(&mut app, "gplaunch\nje");
+    assert!(app.wants_edit.is_none(), "headings have no notes");
+    press(&mut app, "gpwork\nc");
+    assert!(app.wants_edit.is_none(), "projects have no checklist");
+    assert_eq!(app.outbox.len(), sent);
+
+    let keys = Keymap::parse("editor = code --wait").unwrap();
+    assert_eq!(keys.editor.as_deref(), Some("code --wait"));
+    assert!(Keymap::parse("editor =").unwrap().editor.is_none());
 }
 
 #[test]

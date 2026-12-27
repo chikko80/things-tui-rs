@@ -30,6 +30,8 @@ pub enum Action {
     New,
     NewHeading,
     Rename,
+    EditNotes,
+    EditChecklist,
     Complete,
     Cancel,
     Copy,
@@ -68,9 +70,8 @@ impl Action {
             self,
             Enter
                 | Rename
-                | Complete
-                | Cancel
-                | Tags
+                | EditNotes
+                | EditChecklist
                 | Schedule(_)
                 | PickDate
                 | ShiftStart(_)
@@ -116,6 +117,8 @@ pub const COMMANDS: &[Command] = &[
     ("new", "o n", "new", New),
     ("new-heading", "O", "new heading", NewHeading),
     ("rename", "i", "rename", Rename),
+    ("notes", "e", "edit notes", EditNotes),
+    ("checklist", "c", "edit checklist", EditChecklist),
     ("done", "space x", "done", Complete),
     ("cancel", "X", "cancel", Cancel),
     ("copy", "yy", "copy", Copy),
@@ -164,6 +167,8 @@ pub const COMMANDS: &[Command] = &[
 
 /// The setting for vim keys while typing, next to the commands.
 const VIM: &str = "vim-typing";
+/// The one for the program to write notes and checklists in.
+const EDITOR: &str = "editor";
 
 /// One key press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,6 +281,7 @@ pub struct Keymap {
     bindings: Vec<(Vec<Press>, &'static Command)>,
     /// Vim keys while typing text.
     pub vim: bool,
+    pub editor: Option<String>,
 }
 
 impl Default for Keymap {
@@ -290,7 +296,7 @@ impl Keymap {
     /// of others.
     pub fn parse(settings: &str) -> Result<Keymap, String> {
         let mut own: Vec<(&str, Vec<Vec<Press>>)> = Vec::new();
-        let mut vim = false;
+        let (mut vim, mut editor) = (false, None);
         for (n, line) in settings.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -307,6 +313,10 @@ impl Keymap {
                     "off" => false,
                     _ => return Err(wrong(format!("'{VIM}' is on or off"))),
                 };
+                continue;
+            }
+            if name == EDITOR {
+                editor = Some(keys.trim().to_string()).filter(|e| !e.is_empty());
                 continue;
             }
             if !COMMANDS.iter().any(|c| c.0 == name) {
@@ -349,7 +359,11 @@ impl Keymap {
             };
             bindings.extend(keys.into_iter().map(|k| (k, command)));
         }
-        Ok(Keymap { bindings, vim })
+        Ok(Keymap {
+            bindings,
+            vim,
+            editor,
+        })
     }
 
     pub fn find(&self, pressed: &[Press]) -> Match {
@@ -438,7 +452,7 @@ pub fn defaults() -> String {
     COMMANDS
         .iter()
         .map(|(name, keys, _, _)| format!("{name} = {keys}\n"))
-        .chain([format!("{VIM} = off\n")])
+        .chain([format!("{VIM} = off\n{EDITOR} =\n")])
         .collect()
 }
 
@@ -447,6 +461,8 @@ const SELECTING: &[(&str, &str)] = &[
     ("move-down", "Down"),
     ("move-up", "Up"),
     ("move", "Move to…"),
+    ("done", "Done"),
+    ("tags", "Tags"),
     ("delete*", "Cut"),
     ("copy*", "Copy"),
     ("select", "Stop"),
@@ -531,14 +547,18 @@ pub const HELP: [&[Section]; 2] = [
                 (&["new", "new-heading"], "New to-do / heading", "⌘N ⇧⌘N"),
                 (&["rename"], "Rename", "Return"),
                 (&["open"], "Open project / rename", "Return"),
+                (&["notes", "checklist"], "Edit notes / checklist", ""),
                 (&["done"], "Done, again to reopen", "⌘K"),
                 (&["cancel"], "Cancel", "⌥⌘K"),
                 (&["copy", "delete"], "Copy / delete", "⌘C ⌫"),
                 (&["paste-below", "paste-above"], "Paste below / above", "⌘V"),
-                (&["undo", "redo"], "Undo / redo", "⌘Z ⇧⌘Z"),
-                (&["repeat"], "Repeat the last change", ""),
+                (
+                    &["undo", "redo", "repeat"],
+                    "Undo / redo / repeat",
+                    "⌘Z ⇧⌘Z",
+                ),
                 (&["move"], "Move to…", "⇧⌘M"),
-                (&["select"], "Select several to move", ""),
+                (&["select"], "Select several", ""),
                 (&["move-down", "move-up"], "Move down / up", "⌘↓ ⌘↑"),
                 (&["tags"], "Edit tags", "⇧⌘T"),
             ],

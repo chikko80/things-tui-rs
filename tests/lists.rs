@@ -2,7 +2,7 @@ mod common;
 
 use common::{Db, hours_ago, packed};
 use things_rs::groups;
-use things_rs::model::Item;
+use things_rs::model::{Item, Status};
 
 fn ids(items: &[Item]) -> Vec<&str> {
     items.iter().map(|i| i.uuid.as_str()).collect()
@@ -190,8 +190,8 @@ fn tags_and_checklists_are_in_things_order() {
     assert_eq!(snapshot.get("MILK").unwrap().tags, ["errand", "chores"]);
     let checks = &snapshot.get("BRIEF").unwrap().checklist;
     assert_eq!(
-        (checks[0].title.as_str(), checks[0].done),
-        ("Outline", true)
+        (checks[0].title.as_str(), checks[0].status),
+        ("Outline", Status::Completed)
     );
 }
 

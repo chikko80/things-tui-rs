@@ -38,7 +38,7 @@ pub struct Link {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Check {
     pub title: String,
-    pub done: bool,
+    pub status: Status,
 }
 
 /// A to-do, project or heading.
@@ -121,6 +121,8 @@ pub struct Snapshot {
     /// Everything in the database, in Things' `index` order.
     pub items: Vec<Item>,
     pub areas: Vec<Area>,
+    /// The titles of all tags.
+    pub tags: Vec<String>,
     pub settings: Settings,
     by_uuid: HashMap<String, usize>,
 }
@@ -200,6 +202,14 @@ fn link(row: &Row, column: usize) -> rusqlite::Result<Option<Link>> {
     }))
 }
 
+fn status(value: Option<i64>) -> Status {
+    match value {
+        Some(2) => Status::Canceled,
+        Some(3) => Status::Completed,
+        _ => Status::Open,
+    }
+}
+
 fn read_item(row: &Row) -> rusqlite::Result<Item> {
     let int = |column: usize| row.get::<_, Option<i64>>(column);
     let time = |column: usize| -> rusqlite::Result<_> {
@@ -216,11 +226,7 @@ fn read_item(row: &Row) -> rusqlite::Result<Item> {
             Some(2) => Kind::Heading,
             _ => Kind::Todo,
         },
-        status: match int(2)? {
-            Some(2) => Status::Canceled,
-            Some(3) => Status::Completed,
-            _ => Status::Open,
-        },
+        status: status(int(2)?),
         trashed: int(3)? == Some(1),
         title: text(4)?,
         notes: text(5)?,
@@ -280,14 +286,14 @@ impl Snapshot {
         }
 
         let mut checks = tx.prepare_cached(
-            r#"SELECT task, title, status = 3 FROM TMChecklistItem ORDER BY "index""#,
+            r#"SELECT task, title, status FROM TMChecklistItem ORDER BY "index""#,
         )?;
         let mut rows = checks.query([])?;
         while let Some(row) = rows.next()? {
             if let Some(&n) = by_uuid.get(row.get_ref(0)?.as_str().unwrap_or_default()) {
                 items[n].checklist.push(Check {
                     title: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                    done: row.get::<_, Option<bool>>(2)?.unwrap_or(false),
+                    status: status(row.get(2)?),
                 });
             }
         }
@@ -303,9 +309,15 @@ impl Snapshot {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
+        let tags = tx
+            .prepare_cached("SELECT title FROM TMTag WHERE title != ''")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
         Ok(Self {
             items,
             areas,
+            tags,
             settings: Settings::load(&tx),
             by_uuid,
         })
@@ -369,6 +381,49 @@ impl Snapshot {
                 item.today_index = n;
             }
         }
+    }
+
+    /// Take the tags out of a title like "Buy milk #errand". Only tags that
+    /// exist count, so "Fix #42" stays as it is.
+    pub fn split_tags(&self, text: &str) -> (String, Vec<String>) {
+        let (mut title, mut tags, mut rest) = (String::new(), Vec::new(), text);
+        while let Some(c) = rest.chars().next() {
+            let after = &rest[c.len_utf8()..];
+            let word_starts = title.chars().last().is_none_or(char::is_whitespace);
+            match self.tag_at(after).filter(|_| c == '#' && word_starts) {
+                Some((tag, after)) => {
+                    if !tags.contains(tag) {
+                        tags.push(tag.clone());
+                    }
+                    rest = after.trim_start();
+                }
+                None => {
+                    title.push(c);
+                    rest = after;
+                }
+            }
+        }
+        match title.trim() {
+            // Without anything else, it is the title.
+            "" => (text.into(), Vec::new()),
+            title => (title.into(), tags),
+        }
+    }
+
+    /// The longest tag that `text` starts with, and what comes after it.
+    fn tag_at<'a>(&self, text: &'a str) -> Option<(&String, &'a str)> {
+        let after = |tag: &str| {
+            let mut rest = text.chars();
+            let same = |c: char| {
+                let typed = rest.next();
+                typed.is_some_and(|t| t.to_lowercase().eq(c.to_lowercase()))
+            };
+            let fits = tag.chars().all(same);
+            let rest = rest.as_str();
+            (fits && !rest.starts_with(|c: char| !c.is_whitespace())).then_some(rest)
+        };
+        let found = self.tags.iter().filter_map(|t| Some((t, after(t)?)));
+        found.max_by_key(|(tag, _)| tag.chars().count())
     }
 
     /// A link to the area or project with this ID.
