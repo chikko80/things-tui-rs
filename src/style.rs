@@ -7,7 +7,7 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::{Builtin, Key};
+use crate::app::{Builtin, Key, Source};
 use crate::finder::Found;
 use crate::model::{Item, Kind, Snapshot, Start, Status, today};
 
@@ -197,6 +197,23 @@ pub fn list_icon(key: &Key) -> Span<'static> {
     span(icon, colour)
 }
 
+/// A circle that fills up as the project gets done. Only an untouched project
+/// is empty, and only a finished one full.
+fn pie((done, all): (usize, usize)) -> &'static str {
+    match done {
+        0 => "○",
+        _ if done == all => "●",
+        _ => ["◔", "◑", "◕"][((done * 8 / all).saturating_sub(1) / 2).min(2)],
+    }
+}
+
+pub fn source_icon(source: &Source) -> Span<'static> {
+    match source.key {
+        Key::Project(_) => span(pie(source.progress), PROJECT),
+        _ => list_icon(&source.key),
+    }
+}
+
 fn builtin_icon(list: Builtin) -> Span<'static> {
     list_icon(&Key::Builtin(list))
 }
@@ -375,8 +392,7 @@ pub fn group_heading(label: &str, list: &Key) -> Span<'static> {
     bold(label, colour)
 }
 
-pub fn banner(label: &str, list: &Key, count: usize) -> Line<'static> {
-    let icon = list_icon(list);
+pub fn banner(label: &str, list: &Key, icon: Span, count: usize) -> Line<'static> {
     let mut spans = vec![
         Span::styled(format!(" {} ", icon.content), icon.style.bold()),
         bold(label, FG),
@@ -388,15 +404,15 @@ pub fn banner(label: &str, list: &Key, count: usize) -> Line<'static> {
 }
 
 /// `note` goes at the right edge.
-pub fn sidebar_entry(label: &str, key: &Key, note: String, max: usize) -> Spans {
-    let name = if matches!(key, Key::Area(_)) {
-        bold(label, FG)
+pub fn sidebar_entry(source: &Source, note: String, max: usize) -> Spans {
+    let name = if matches!(source.key, Key::Area(_)) {
+        bold(&source.label, FG)
     } else {
-        span(label, FG)
+        span(&source.label, FG)
     };
     let room = max.saturating_sub(if note.is_empty() { 0 } else { note.width() + 1 });
     let mut spans = truncate(
-        vec![Span::raw(" "), list_icon(key), Span::raw("  "), name],
+        vec![Span::raw(" "), source_icon(source), Span::raw("  "), name],
         room,
     );
     if !note.is_empty() {

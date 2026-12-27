@@ -116,7 +116,7 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
             _ if source.count > 0 => source.count.to_string(),
             _ => String::new(),
         };
-        let entry = style::sidebar_entry(&source.label, &source.key, note, 32);
+        let entry = style::sidebar_entry(source, note, 32);
         put(buffer, area, area.x, y, entry);
         if Some(n) == selected {
             let line = Rect {
@@ -130,7 +130,11 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_main(frame: &mut Frame, app: &mut App, area: Rect) {
-    let banner = style::banner(&app.label, &app.current, app.open_count());
+    let icon = match app.source_index() {
+        Some(n) => style::source_icon(&app.sources[n]),
+        None => style::list_icon(&app.current),
+    };
+    let banner = style::banner(&app.label, &app.current, icon, app.open_count());
     let top = Rect {
         y: area.y + 1,
         height: area.height.saturating_sub(1).min(1),

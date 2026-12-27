@@ -151,6 +151,46 @@ fn empty_lists_and_loading_say_so() {
 }
 
 #[test]
+fn a_projects_circle_fills_up() {
+    let db = Db::new();
+    for n in 0..14 {
+        db.run(
+            "INSERT INTO TMTask (uuid, title, project) VALUES (?, 'x', 'PROJ-LAUNCH')",
+            [format!("X{n}")],
+        );
+    }
+    // With the two that were there, 16; one of them is under a heading.
+    for (done, icon) in [
+        (0, "○"),
+        (1, "◔"),
+        (5, "◔"),
+        (6, "◑"),
+        (9, "◑"),
+        (10, "◕"),
+        (15, "◕"),
+        (16, "●"),
+    ] {
+        db.run("UPDATE TMTask SET status = 0 WHERE type = 0", []);
+        // Logged long ago, and that still counts.
+        db.run(
+            "UPDATE TMTask SET status = 3, stopDate = 1 WHERE uuid IN (SELECT uuid FROM TMTask \
+             WHERE type = 0 AND (project = 'PROJ-LAUNCH' OR heading = 'HEAD-PREP') LIMIT ?)",
+            [done],
+        );
+        let mut app = App::new(db.load());
+        press(&mut app, "gplaunch\n");
+        let lines = screen(&mut app, 110, 40);
+        let entry = format!(" {icon}  Launch");
+        assert!(
+            lines.iter().any(|l| l.starts_with(&entry)),
+            "{done}: {}",
+            lines.join("\n")
+        );
+        assert!(lines[1].contains(&format!("{icon} Launch")), "{}", lines[1]);
+    }
+}
+
+#[test]
 fn the_move_list_shows_where_projects_are() {
     let db = Db::new();
     let mut app = app(&db);

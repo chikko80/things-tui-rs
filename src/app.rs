@@ -117,6 +117,8 @@ pub struct Source {
     pub gap: bool,
     /// The area a project is in.
     pub area: Option<String>,
+    /// How many of a project's to-dos are done, and how many there are.
+    pub progress: (usize, usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -510,14 +512,17 @@ impl App {
                 count,
                 gap,
                 area: None,
+                progress: (0, 0),
             })
             .into();
+        let progress = snapshot.progress();
         let project = |p: &Item, gap| Source {
             key: Key::Project(p.uuid.clone()),
             label: p.title.clone(),
             count: 0,
             gap,
             area: p.area.as_ref().map(|a| a.uuid.clone()),
+            progress: progress.get(&p.uuid[..]).copied().unwrap_or_default(),
         };
         for (n, p) in snapshot.projects().filter(|p| p.area.is_none()).enumerate() {
             self.sources.push(project(p, n == 0));
@@ -529,6 +534,7 @@ impl App {
                 count: 0,
                 gap: true,
                 area: None,
+                progress: (0, 0),
             });
             let inside = |p: &&Item| p.area.as_ref().is_some_and(|a| a.uuid == area.uuid);
             for p in snapshot.projects().filter(inside) {
@@ -541,6 +547,7 @@ impl App {
             count: 0,
             gap: false,
             area: None,
+            progress: (0, 0),
         });
         if let Some(source) = self.sources.iter().find(|s| s.key == self.current) {
             self.label = source.label.clone();

@@ -1,7 +1,7 @@
 //! The Things lists, derived from a snapshot in memory.
 
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{Duration, Local, NaiveTime};
 
@@ -196,6 +196,20 @@ impl Snapshot {
 
     pub fn projects(&self) -> impl Iterator<Item = &Item> {
         self.open().filter(|i| i.kind == Kind::Project)
+    }
+
+    /// How many to-dos of each project are done, and how many there are, logged
+    /// ones included.
+    pub fn progress(&self) -> HashMap<&str, (usize, usize)> {
+        let mut projects = HashMap::new();
+        for item in self.live().filter(|i| i.kind == Kind::Todo) {
+            if let Some(project) = item.project_uuid() {
+                let (done, all) = projects.entry(project).or_insert((0, 0));
+                *done += usize::from(item.status != Status::Open);
+                *all += 1;
+            }
+        }
+        projects
     }
 
     pub fn project_todos(&self, uuid: &str) -> Vec<Item> {

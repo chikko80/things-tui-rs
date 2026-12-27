@@ -75,6 +75,8 @@ Done to-dos stay where they are, crossed off, until Things moves them to the Log
 
 The app opens the list you had open last, and folded areas and headings stay folded. This is kept in `~/Library/Application Support/things-tui-rs`.
 
+The circle of a project in the sidebar fills up as its to-dos get done: `○ ◔ ◑ ◕ ●`.
+
 An open to-do without a title is shown as a line, to split up a list. To add one, press `o` and then `enter` without typing anything. If it has notes, a checklist, tags or a deadline, it shows as "(untitled)" instead.
 
 ### Your own keys
