@@ -21,6 +21,8 @@ To change to-dos, open Things → Settings → General, turn on **Enable Things 
 
 To undo, to move items up and down, and to add or delete headings, you need Things 3.26 or newer, with **local MCP** turned on in Things → Settings → Advanced. That lets any AI app on your Mac use Things too, so leave it off if you don't need this.
 
+To run it in a floating window of your terminal, start it with `things-rs --popup`: `esc` then quits too, when there is nothing to cancel.
+
 - `THINGSDB`: path to the database, if it isn't in the usual place
 - `THINGS_TUI_ICONS=nerd`: use [Nerd Font](https://www.nerdfonts.com) icons
 

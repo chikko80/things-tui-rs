@@ -350,6 +350,22 @@ fn pasted_text_cant_press_keys() {
 }
 
 #[test]
+fn esc_quits_only_a_popup_with_nothing_to_cancel() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "\x1b");
+    assert!(!app.quit);
+    app.esc_quits = true;
+    for open in ["V", "g", "?", "o"] {
+        press(&mut app, open);
+        press(&mut app, "\x1b");
+        assert!(!app.quit, "{open}");
+    }
+    press(&mut app, "\x1b");
+    assert!(app.quit);
+}
+
+#[test]
 fn an_empty_database_is_fine() {
     let mut app = App::new(Default::default());
     press(&mut app, "jkGgg^d^u rXyymtDsd[.KhjGLl");

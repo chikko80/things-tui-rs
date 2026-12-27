@@ -163,7 +163,12 @@ impl Drop for Guard {
     }
 }
 
-pub fn run(path: PathBuf, keys: Keymap, things: Box<dyn writes::Sender>) -> io::Result<()> {
+pub fn run(
+    path: PathBuf,
+    keys: Keymap,
+    things: Box<dyn writes::Sender>,
+    esc_quits: bool,
+) -> io::Result<()> {
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         // Whichever thread it was, don't carry on half alive.
@@ -187,6 +192,7 @@ pub fn run(path: PathBuf, keys: Keymap, things: Box<dyn writes::Sender>) -> io::
     let mut app = App::new(Arc::default());
     app.loading = true;
     app.keys = keys;
+    app.esc_quits = esc_quits;
     let folds_file = folds::path();
     if let Some(file) = &folds_file {
         app.folded = folds::load(file);

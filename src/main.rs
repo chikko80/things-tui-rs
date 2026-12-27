@@ -5,18 +5,23 @@ use things_rs::{keys, model, runtime};
 
 const HELP: &str = "Terminal UI for Things 3.
 
-Usage: things-rs [--help | --version | --keys]
+Usage: things-rs [--popup | --help | --version | --keys]
 
 Press ? in the app for the keys. To change some, put lines like 'new = o n' in
 ~/.config/things-tui-rs/keys.conf; --keys prints all commands and default keys.
+
+With --popup, esc quits too when there is nothing to cancel, for running it in
+a floating window.
 
 Environment:
   THINGSDB               path to the Things database, if it isn't in the usual place
   THINGS_TUI_ICONS=nerd  use Nerd Font icons";
 
 fn main() -> ExitCode {
+    let mut popup = false;
     match std::env::args().nth(1).as_deref() {
         None => {}
+        Some("--popup") => popup = true,
         Some("--version" | "-V") => {
             println!("things-rs {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
@@ -48,7 +53,7 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    match runtime::run(path, keymap, Box::new(SystemSender::default())) {
+    match runtime::run(path, keymap, Box::new(SystemSender::default()), popup) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("things-rs: {e}");

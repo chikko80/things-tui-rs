@@ -343,6 +343,8 @@ pub struct App {
     /// `folded` has changed and should be saved.
     pub folds_changed: bool,
     pub quit: bool,
+    /// Esc quits when there is nothing left to cancel.
+    pub esc_quits: bool,
     /// Nothing has been read yet.
     pub loading: bool,
     history: Vec<Key>,
@@ -389,6 +391,7 @@ impl App {
             folded: BTreeSet::new(),
             folds_changed: false,
             quit: false,
+            esc_quits: false,
             loading: false,
             history: Vec::new(),
             undos: Vec::new(),
@@ -742,7 +745,8 @@ impl App {
         } else if self.popup.is_some() {
             self.popup_key(key);
         } else if key.code == KeyCode::Esc && self.pending.is_empty() {
-            self.anchor = None;
+            let selecting = self.anchor.take().is_some();
+            self.quit = self.esc_quits && !selecting;
         } else {
             self.pending.push(key.into());
             match self.keys.find(&self.pending) {
