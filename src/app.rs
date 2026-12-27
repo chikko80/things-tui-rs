@@ -126,7 +126,6 @@ pub struct Source {
 pub enum Focus {
     Sidebar,
     List,
-    Detail,
 }
 
 /// One line of the main list. `Item` holds a position in `App::items()` order.
@@ -135,6 +134,9 @@ pub enum ListRow {
     Gap,
     Heading(usize),
     Item(usize),
+    /// A line of the unfolded item above; added while drawing, as it depends
+    /// on the width.
+    Detail,
 }
 
 #[derive(Clone, Debug)]
@@ -353,7 +355,6 @@ pub struct Areas {
     /// Log Completed, below the sidebar's list.
     pub button: Rect,
     pub list: Rect,
-    pub detail: Rect,
 }
 
 pub struct App {
@@ -373,7 +374,8 @@ pub struct App {
     pub cursor: usize,
     pub focus: Focus,
     pub show_sidebar: bool,
-    pub show_detail: bool,
+    /// The item whose details show in the list, for as long as the cursor is on it.
+    unfolded: Option<String>,
     pub pending: Vec<Press>,
     /// Where selecting several items started; it goes from there to the cursor.
     anchor: Option<String>,
@@ -383,7 +385,6 @@ pub struct App {
     pub toast: Option<Toast>,
     pub list_scroll: usize,
     pub sidebar_scroll: usize,
-    pub detail_scroll: u16,
     pub areas: Areas,
     pub outbox: Vec<Write>,
     pub wants_reload: bool,
@@ -428,7 +429,7 @@ impl App {
             cursor: 0,
             focus: Focus::List,
             show_sidebar: true,
-            show_detail: true,
+            unfolded: None,
             pending: Vec::new(),
             anchor: None,
             keys: Keymap::default(),
@@ -437,7 +438,6 @@ impl App {
             toast: None,
             list_scroll: 0,
             sidebar_scroll: 0,
-            detail_scroll: 0,
             areas: Areas::default(),
             outbox: Vec::new(),
             wants_reload: false,
@@ -605,7 +605,6 @@ impl App {
                 .unwrap_or(self.cursor.min(last))
         } else {
             self.list_scroll = 0;
-            self.detail_scroll = 0;
             0
         };
     }
@@ -697,6 +696,12 @@ impl App {
         self.items().nth(self.cursor)
     }
 
+    /// The item under the cursor, if its details show in the list.
+    pub fn unfolded(&self) -> Option<&Item> {
+        let uuid = self.unfolded.as_ref()?;
+        self.selected().filter(|i| i.uuid == *uuid)
+    }
+
     /// The positions that are selected, if you are selecting several.
     pub fn selection(&self) -> Option<RangeInclusive<usize>> {
         let anchor = self.anchor.as_ref()?;
@@ -750,6 +755,7 @@ impl App {
             }
             self.lingering.clear();
             self.anchor = None;
+            self.unfolded = None;
         }
         self.label = match &key {
             Key::Search(query) => format!("Search: {query}"),
@@ -818,8 +824,8 @@ impl App {
         } else if self.popup.is_some() {
             self.popup_key(key);
         } else if key.code == KeyCode::Esc && self.pending.is_empty() {
-            let selecting = self.anchor.take().is_some();
-            self.quit = self.esc_quits && !selecting;
+            let busy = self.anchor.take().is_some() || self.unfolded.take().is_some();
+            self.quit = self.esc_quits && !busy;
         } else {
             self.pending.push(key.into());
             // With several selected, the first d of dd is enough, as in vim.
@@ -881,9 +887,6 @@ impl App {
             } else if let Some(ListRow::Item(n)) = self.rows.get(row) {
                 self.set_cursor(*n);
             }
-        } else if self.areas.detail.contains(at) {
-            self.focus = Focus::Detail;
-            self.move_cursor(step);
         } else if self.areas.button.contains(at) {
             self.focus = Focus::Sidebar;
             if step == 0 {
@@ -1083,12 +1086,6 @@ impl App {
                     });
                 }
             }
-            Action::ToggleDetails => {
-                self.show_detail = !self.show_detail;
-                if self.focus == Focus::Detail {
-                    self.focus = Focus::List;
-                }
-            }
             Action::ToggleSidebar => {
                 self.show_sidebar = !self.show_sidebar;
                 if !self.show_sidebar {
@@ -1106,16 +1103,15 @@ impl App {
 
     fn set_cursor(&mut self, position: usize) {
         self.cursor = position.min(self.items().count().saturating_sub(1));
-        self.detail_scroll = 0;
+        if self.unfolded().is_none() {
+            self.unfolded = None;
+        }
     }
 
     fn move_cursor(&mut self, step: i32) {
         match self.focus {
             Focus::List => self.set_cursor(self.cursor.saturating_add_signed(step as isize)),
             Focus::Sidebar => self.move_source(step as isize),
-            Focus::Detail => {
-                self.detail_scroll = self.detail_scroll.saturating_add_signed(step as i16)
-            }
         }
     }
 
@@ -1220,7 +1216,6 @@ impl App {
         let height = match self.focus {
             Focus::Sidebar => self.areas.sidebar.height,
             Focus::List => self.areas.list.height,
-            Focus::Detail => self.areas.detail.height,
         };
         let step = direction * (height / 2).max(1) as i32;
         if self.focus != Focus::List {
@@ -1251,7 +1246,6 @@ impl App {
         match self.focus {
             Focus::List => self.set_cursor(if top { 0 } else { usize::MAX }),
             Focus::Sidebar => self.move_source(if top { isize::MIN } else { isize::MAX }),
-            Focus::Detail => self.detail_scroll = if top { 0 } else { u16::MAX },
         }
     }
 
@@ -1285,7 +1279,6 @@ impl App {
     fn next_pane(&mut self) {
         self.focus = match self.focus {
             Focus::Sidebar => Focus::List,
-            Focus::List if self.show_detail => Focus::Detail,
             _ if self.show_sidebar => Focus::Sidebar,
             _ => Focus::List,
         };
@@ -1299,14 +1292,17 @@ impl App {
         }
     }
 
-    /// Open a project, or rename a to-do.
+    /// Open a project, or show or hide the details of a to-do.
     fn enter(&mut self) {
         let Some(item) = self.selected() else { return };
         let key = Key::Project(item.uuid.clone());
         if item.kind == Kind::Project && self.has_source(&key) && key != self.current {
             self.select_source(key, true);
         } else if item.kind != Kind::Heading {
-            self.rename();
+            self.unfolded = match self.unfolded() {
+                Some(_) => None,
+                None => Some(item.uuid.clone()),
+            };
         }
     }
 

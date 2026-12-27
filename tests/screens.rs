@@ -32,7 +32,6 @@ fn today_looks_like_the_original() {
         column(line(&lines, "This Evening"), "This"),
         column(brief, "☐")
     );
-    assert!(line(&lines, "☑  Outline").contains("   ☑"));
     assert!(lines[23].starts_with("  o New  space Done  i Rename"));
 }
 
@@ -191,8 +190,8 @@ fn a_projects_circle_fills_up() {
             "{}",
             lines[1]
         );
-        // Also as a row, in its details, in Quick Find and in the move list.
-        for (keys, count) in [("gpwork\n", 3), ("/laun", 1), ("\x1bgtm", 1)] {
+        // Also as a row, in Quick Find and in the move list.
+        for (keys, count) in [("gpwork\n", 2), ("/laun", 1), ("\x1bgtm", 1)] {
             press(&mut app, keys);
             let lines = screen(&mut app, 110, 40).join("\n");
             let found = lines.matches(&format!("{icon}  Launch")).count();
@@ -227,7 +226,7 @@ fn any_size_draws_in_every_state() {
         "sd",
         "gu ",
         "b",
-        "I",
+        "\n",
         "gpwork\n",
         "gl",
         "Vj",
@@ -281,23 +280,59 @@ fn log_completed_is_at_the_bottom_of_the_sidebar() {
 }
 
 #[test]
-fn the_details_are_only_as_tall_as_they_need() {
+fn a_to_do_unfolds_in_the_list() {
     let db = Db::new();
-    let mut app = app(&db);
-    let rule = |app: &mut App| {
-        let lines = screen(app, 110, 50);
-        lines.iter().position(|l| l.contains("▔▔")).unwrap()
-    };
-    press(&mut app, "gi");
-    let short = rule(&mut app);
-    assert!(short > 40, "one to-do without notes needs little: {short}");
     db.run(
-        "UPDATE TMTask SET notes = ? WHERE uuid = 'INBOX'",
+        "UPDATE TMTask SET notes = 'Two pages' WHERE uuid = 'BRIEF'",
+        [],
+    );
+    let mut app = app(&db);
+    let row = |app: &mut App, text: &str| {
+        let lines = screen(app, 110, 40);
+        lines.iter().position(|l| l.contains(text))
+    };
+    let title = row(&mut app, "Write brief").unwrap();
+    let next = row(&mut app, "Buy milk").unwrap();
+    assert!(row(&mut app, "Two pages").is_none());
+    press(&mut app, "\n");
+    println!("{}", screen(&mut app, 110, 40).join("\n"));
+    assert!(row(&mut app, "☑  Outline").is_some());
+    let notes = row(&mut app, "Two pages").unwrap();
+    let below = row(&mut app, "Buy milk").unwrap();
+    assert!(title < notes && notes < row(&mut app, "Draft").unwrap());
+    assert!(row(&mut app, "Draft").unwrap() < below);
+    app.set_snapshot(db.load());
+    assert!(
+        row(&mut app, "Two pages").is_some(),
+        "a reload keeps it open"
+    );
+    // Enter, esc or going elsewhere closes it, and esc doesn't quit then.
+    app.esc_quits = true;
+    for close in ["\n", "\x1b", "jk", "gigt"] {
+        press(&mut app, close);
+        assert_eq!(row(&mut app, "Buy milk"), Some(next), "{close:?}");
+        assert!(!app.quit);
+        press(&mut app, "\n");
+        assert!(row(&mut app, "Two pages").is_some());
+    }
+}
+
+#[test]
+fn long_details_leave_the_title_in_view() {
+    let db = Db::new();
+    db.run(
+        "UPDATE TMTask SET notes = ? WHERE uuid = 'MILK'",
         ["a line\n".repeat(60)],
     );
-    app.set_snapshot(db.load());
-    let long = rule(&mut app);
-    assert!(long < short && long >= 48 / 2, "{long} {short}");
+    let mut app = app(&db);
+    while app.selected().unwrap().uuid != "MILK" {
+        press(&mut app, "j");
+    }
+    press(&mut app, "\n");
+    let lines = screen(&mut app, 110, 24);
+    println!("{}", lines.join("\n"));
+    line(&lines, "Buy milk");
+    assert!(lines[21].contains("… all of it: K"), "{}", lines[21]);
 }
 
 #[test]

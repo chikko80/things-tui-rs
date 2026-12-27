@@ -2,7 +2,7 @@
 
 A fast terminal UI (TUI) for [Things 3](https://culturedcode.com/things) on the Mac, written in Rust with [Ratatui](https://ratatui.rs). It has vim keys, but you don't need to know vim: the arrow keys, `enter` and `space` work too, and `?` shows all keys.
 
-![Moving around, adding a to-do, completing it, undo, Quick Find, picking a date, moving several to-dos, cut and paste, and the page with all keys](docs/demo.gif)
+![Moving around, opening a to-do in the list, adding one, completing it, undo, Quick Find, picking a date, moving several to-dos, cut and paste, and the page with all keys](docs/demo.gif)
 
 The to-dos are made up. This look is `theme = terminal` with `icons = nerd` in a see-through terminal, see [Looks](#looks).
 
@@ -58,7 +58,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `O` | New heading at the top of the current project |
 | `i` | Rename; `#tag` works here too |
 | `e` / `c` | Edit the notes / the checklist in your own editor |
-| `enter` | Open a project, or rename a to-do |
+| `enter` | Open a project, or unfold a to-do in the list: notes, checklist, dates and tags. `enter` again, `esc` or moving on closes it |
 | `space` or `x` / `X` | Done (again to reopen) / cancel |
 | `yy` | Copy, to paste with `p` as often as you like |
 | `dd` | Delete: move to the Things Trash. A heading is deleted for good, but its to-dos stay: they go to the heading above; it asks first unless the heading is empty |
@@ -74,7 +74,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `]` `[` | Start date +/- 1 day. For a week, give `start-next-week` and `start-previous-week` a key |
 | `D` | Deadline: `tmw`, `fri`, `+3`, `2026-11-15` |
 | `>` `<` | Deadline +/- 1 day |
-| `K` / `I` | Details pop-up / show or hide the details pane |
+| `K` | Details pop-up; it scrolls if the notes are long |
 | `b` | Show/hide sidebar |
 | `f` | Fold / unfold the heading you are at, otherwise the area you are in (in the sidebar, always the area). The number after a heading is how many open to-dos it has |
 | `tab` | Next pane |

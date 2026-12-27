@@ -1015,7 +1015,7 @@ fn a_selection_never_changes_just_one_item() {
     let db = full_inbox();
     let mut app = app(&db);
     press(&mut app, "giVj");
-    for keys in ["e", "c", "st", "D", "i", "\n"] {
+    for keys in ["e", "c", "st", "D", "i"] {
         press(&mut app, keys);
         assert!(app.outbox.is_empty() && app.prompt.is_none(), "{keys:?}");
     }

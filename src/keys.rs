@@ -55,7 +55,6 @@ pub enum Action {
     Deadline,
     ShiftDeadline(i64),
     Details,
-    ToggleDetails,
     ToggleSidebar,
     ToggleFold,
     Refresh,
@@ -157,7 +156,6 @@ pub const COMMANDS: &[Command] = &[
         ShiftDeadline(-1),
     ),
     ("details", "K", "details", Details),
-    ("toggle-details", "I", "details pane", ToggleDetails),
     ("toggle-sidebar", "b", "sidebar", ToggleSidebar),
     ("fold", "f", "fold/unfold", ToggleFold),
     ("refresh", "R", "refresh", Refresh),
@@ -567,7 +565,7 @@ pub const HELP: [&[Section]; 2] = [
         Section {
             title: "VIEW",
             rows: &[
-                (&["details", "toggle-details"], "Details pop-up / pane", ""),
+                (&["details"], "Details pop-up", ""),
                 (&["fold"], "Fold heading / area", ""),
                 (&["toggle-sidebar"], "Sidebar on/off", "⌘/"),
                 (&["refresh"], "Refresh", ""),
@@ -581,7 +579,7 @@ pub const HELP: [&[Section]; 2] = [
             rows: &[
                 (&["new", "new-heading"], "New to-do / heading", "⌘N ⇧⌘N"),
                 (&["rename"], "Rename", "Return"),
-                (&["open"], "Open project / rename", "Return"),
+                (&["open"], "Open / close", "Return"),
                 (&["notes", "checklist"], "Edit notes / checklist", ""),
                 (&["done"], "Done, again to reopen", "⌘K"),
                 (&["cancel"], "Cancel", "⌥⌘K"),

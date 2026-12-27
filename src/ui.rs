@@ -179,27 +179,7 @@ fn draw_main(frame: &mut Frame, app: &mut App, area: Rect) {
         height: area.height.saturating_sub(3),
         ..area
     };
-    let list_height = if app.show_detail {
-        // As tall as what is in it, with a line and a gap above, up to a third.
-        let content = wrapped_height(&detail_lines(app), detail_width(rest));
-        let most = rest.height - rest.height * 2 / 3;
-        rest.height - most.min(content as u16 + 2)
-    } else {
-        rest.height
-    };
-    let list = Rect {
-        height: list_height,
-        ..rest
-    };
-    draw_list(frame.buffer_mut(), app, list);
-    if app.show_detail {
-        let detail = Rect {
-            y: list.bottom(),
-            height: rest.height - list_height,
-            ..rest
-        };
-        draw_detail(frame, app, detail);
-    }
+    draw_list(frame.buffer_mut(), app, rest);
 }
 
 /// How wide the title and location columns are, so a row always fits.
@@ -229,6 +209,7 @@ fn columns(app: &App, width: usize) -> (usize, usize) {
 
 fn draw_list(buffer: &mut Buffer, app: &mut App, area: Rect) {
     app.areas.list = area;
+    app.rows.retain(|r| *r != ListRow::Detail);
     if app.rows.is_empty() {
         let message = if app.loading {
             "Loading…"
@@ -251,8 +232,11 @@ fn draw_list(buffer: &mut Buffer, app: &mut App, area: Rect) {
         .rev()
         .take_while(|r| !matches!(r, ListRow::Item(_)))
         .count();
-    let mut scroll = follow(app.list_scroll, row, height, app.rows.len());
-    if lead < height {
+    let (details, more) = unfolded(app, unfolded_width(area), height.saturating_sub(1));
+    let below = std::iter::repeat_n(ListRow::Detail, more);
+    app.rows.splice(row + 1..row + 1, below);
+    let mut scroll = follow(app.list_scroll, row + more, height, app.rows.len());
+    if lead + more < height {
         scroll = scroll.min(row - lead);
     }
     app.list_scroll = scroll;
@@ -262,6 +246,7 @@ fn draw_list(buffer: &mut Buffer, app: &mut App, area: Rect) {
     let title_x = area.x + 4;
     let place_x = title_x + title_width as u16 + 2;
     let info_x = place_x + place_width as u16 + 2;
+    let room = unfolded_width(area) as usize;
     let items: Vec<_> = app
         .groups
         .iter()
@@ -269,7 +254,7 @@ fn draw_list(buffer: &mut Buffer, app: &mut App, area: Rect) {
         .collect();
     for (y, row) in (area.y..).zip(app.rows.iter().skip(scroll).take(height)) {
         match row {
-            ListRow::Gap => {}
+            ListRow::Gap | ListRow::Detail => {}
             ListRow::Heading(n) => {
                 let label = app.groups[*n].label.as_deref().unwrap_or_default();
                 let heading = vec![style::group_heading(label, &app.current)];
@@ -305,9 +290,15 @@ fn draw_list(buffer: &mut Buffer, app: &mut App, area: Rect) {
                     rule(buffer, area, title_x, y, FAINT);
                     continue;
                 }
+                // What the columns say is in the details too, so the title gets their space.
+                let open = *n == app.cursor && app.unfolded().is_some();
+                let title_width = if open { room } else { title_width };
                 let mut title = style::truncate(style::row_title(item), title_width);
                 fill_circle(&app.sources, item, &mut title);
                 put(buffer, area, title_x, y, title);
+                if open {
+                    continue;
+                }
                 if place_width > 0 && !in_project {
                     let place = style::row_location(item, group);
                     put(
@@ -328,6 +319,14 @@ fn draw_list(buffer: &mut Buffer, app: &mut App, area: Rect) {
         ..area
     };
     scrollbar(buffer, track, scroll, app.rows.len());
+    let y = area.y + (row - scroll.min(row)) as u16 + 1;
+    let below = Rect {
+        y,
+        height: more as u16,
+        width: area.width.saturating_sub(1),
+        ..area
+    };
+    draw_unfolded(buffer, app, details, below.intersection(area));
 }
 
 /// A thumb on the right edge, if there is more than fits.
@@ -366,33 +365,59 @@ fn card(item: &Item, snapshot: &Snapshot, sources: &[Source]) -> Vec<Line<'stati
     lines
 }
 
-fn detail_lines(app: &App) -> Vec<Line<'static>> {
-    match app.selected() {
-        Some(item) => card(item, &app.snapshot, &app.sources),
-        None => vec![Line::from("Nothing selected").fg(FAINT)],
-    }
+/// The details of the unfolded item, wrapped to `width`, and how many rows of
+/// the list they take: at most `room`.
+fn unfolded(app: &App, width: u16, room: usize) -> (Vec<Line<'static>>, usize) {
+    let Some(item) = app.unfolded() else {
+        return (Vec::new(), 0);
+    };
+    let mut lines = style::detail_card(item, &app.snapshot);
+    lines.remove(0); // the title, which is in the row itself
+    lines.push(Line::default());
+    let rows = wrapped_height(&lines, width).min(room);
+    (lines, rows)
 }
 
-fn detail_width(area: Rect) -> u16 {
-    area.width.saturating_sub(8)
-}
-
-fn draw_detail(frame: &mut Frame, app: &mut App, area: Rect) {
-    let buffer = frame.buffer_mut();
-    if area.height == 0 {
+/// Draw the details below their row, with a bar in front.
+fn draw_unfolded(buffer: &mut Buffer, app: &App, lines: Vec<Line>, area: Rect) {
+    if area.is_empty() {
         return;
     }
-    let rule = Span::styled("▔".repeat(area.width as usize), Style::new().fg(RULE));
-    put(buffer, area, area.x, area.y, vec![rule]);
-    let inner = Rect {
+    for y in area.y..area.bottom() {
+        let bar = Span::styled("▌", Style::new().fg(AMBER));
+        put(buffer, area, area.x, y, vec![bar]);
+    }
+    let text = Rect {
         x: area.x + 4,
-        y: area.y + 2,
-        width: detail_width(area),
-        height: area.height.saturating_sub(2),
-    };
-    let lines = detail_lines(app);
-    app.areas.detail = inner;
-    app.detail_scroll = scrolled(buffer, inner, lines, app.detail_scroll);
+        width: unfolded_width(area),
+        ..area
+    }
+    .intersection(area);
+    let cut = wrapped_height(&lines, text.width) > area.height as usize;
+    Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .render(text, buffer);
+    if cut {
+        let last = Rect {
+            y: text.bottom() - 1,
+            height: 1,
+            ..text
+        };
+        let more = format!("   … all of it: {}", app.keys.row_keys(&["details"]));
+        Clear.render(last, buffer);
+        buffer.set_style(last, Style::new().bg(BG));
+        put(
+            buffer,
+            last,
+            last.x,
+            last.y,
+            vec![Span::styled(more, Style::new().fg(FAINT))],
+        );
+    }
+}
+
+fn unfolded_width(area: Rect) -> u16 {
+    area.width.saturating_sub(8)
 }
 
 /// Draw wrapped lines at `scroll`; returns `scroll` limited to what there is.
