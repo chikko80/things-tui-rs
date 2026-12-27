@@ -178,10 +178,22 @@ fn new_to_dos_go_into_the_current_list() {
 }
 
 #[test]
+fn a_new_to_do_without_text_is_a_line() {
+    let db = Db::new();
+    let mut app = app(&db);
+    press(&mut app, "gio\n");
+    assert!(app.items().any(|i| i.is_divider()));
+    assert_eq!(only_url(&app), "things:///add?title=");
+    // Other names can't be empty.
+    press(&mut app, "gpwork\nO\n");
+    assert_eq!(app.outbox.len(), 1);
+}
+
+#[test]
 fn renaming_edits_the_old_title() {
     let db = Db::new();
     let mut app = app(&db);
-    press(&mut app, "r");
+    press(&mut app, "i");
     assert_eq!(app.prompt.as_ref().unwrap().field.text, "Write brief");
     press(&mut app, "^wmemo");
     common::send(&mut app, KeyCode::Home, KeyModifiers::NONE);
@@ -246,7 +258,7 @@ fn repeats_cant_be_completed_or_rescheduled() {
         assert_eq!(app.selected().unwrap().status, Status::Open);
     }
     let mut app = app(&db);
-    press(&mut app, "gur!\n");
+    press(&mut app, "gui!\n");
     assert!(only_url(&app).contains("title=Put%20the%20bins%20out%21"));
 }
 
@@ -368,7 +380,7 @@ fn esc_quits_only_a_popup_with_nothing_to_cancel() {
 #[test]
 fn an_empty_database_is_fine() {
     let mut app = App::new(Default::default());
-    press(&mut app, "jkGgg^d^u rXyymtDsd[.KhjGLl");
+    press(&mut app, "jkGgg^d^u iXyymtDsd[.KhjGLl");
     press(&mut app, "\x1bq");
     assert!(app.quit && app.outbox.is_empty());
 }
@@ -885,7 +897,7 @@ fn a_selection_never_changes_just_one_item() {
     let db = full_inbox();
     let mut app = app(&db);
     press(&mut app, "giVj");
-    for keys in ["dd", " ", "X", "t", "st", "D", "r", "yy", "\n"] {
+    for keys in ["dd", " ", "X", "t", "st", "D", "i", "yy", "\n"] {
         press(&mut app, keys);
         assert!(app.outbox.is_empty() && app.prompt.is_none(), "{keys:?}");
     }
@@ -1015,7 +1027,7 @@ fn the_cursor_goes_on_headings() {
     assert_eq!(app.open_count(), 2, "headings aren't counted");
     press(&mut app, "j");
     assert_eq!(selected(&app), "HEAD-PREP");
-    for keys in [" ", "X", "st", "r", "m", "\n"] {
+    for keys in [" ", "X", "st", "i", "m", "\n"] {
         press(&mut app, keys);
         assert!(app.outbox.is_empty() && app.prompt.is_none() && app.popup.is_none());
     }
@@ -1202,7 +1214,7 @@ fn u_undoes_each_kind_of_change() {
     for (keys, attribute) in [
         (" ", r#""completed":false"#.to_string()),
         ("X", r#""canceled":false"#.into()),
-        ("r!\n", r#""title":"Write brief""#.into()),
+        ("i!\n", r#""title":"Write brief""#.into()),
         ("dd", r#""trashed":false"#.into()),
         ("D^u+9\n", format!(r#""deadline":"{}""#, date(2))),
         ("sa", format!(r#""when":"{}""#, date(0))),
@@ -1361,7 +1373,7 @@ fn dot_repeats_the_last_change_on_the_current_item() {
 #[test]
 fn dot_doesnt_repeat_what_came_before_a_new_name() {
     let db = Db::new();
-    for keys in ["ddr!\n.", "ddoTea\n."] {
+    for keys in ["ddi!\n.", "ddoTea\n."] {
         let mut app = app(&db);
         press(&mut app, keys);
         assert_eq!(app.outbox.len(), 2, "{keys}");
@@ -1677,7 +1689,7 @@ fn vim_keys_edit_text() {
         ("\x1b^a^kq", "Write brie|f"),
     ] {
         let mut app = with_keys(&db, "vim-typing = on");
-        press(&mut app, &format!("r{keys}"));
+        press(&mut app, &format!("i{keys}"));
         let field = &app.prompt.as_ref().expect(keys).field;
         let mut shown = field.text.clone();
         shown.insert(field.before_cursor().len(), '|');
@@ -1728,7 +1740,7 @@ fn vim_keys_edit_text() {
         ("0dwuxu^r^r", r#"|uy "a (b [c]) d" now, ok"#),
     ] {
         let mut app = with_keys(&db, "vim-typing = on");
-        press(&mut app, "r\x1bS");
+        press(&mut app, "i\x1bS");
         app.handle(Event::Paste(text.into()));
         press(&mut app, &format!("\x1b{keys}"));
         let field = &app.prompt.as_ref().expect(keys).field;
@@ -1739,21 +1751,21 @@ fn vim_keys_edit_text() {
 
     // `press` takes ~ for Alt and ^ for Control.
     let mut app = with_keys(&db, "vim-typing = on");
-    press(&mut app, "r\x1b0");
+    press(&mut app, "i\x1b0");
     for _ in 0..2 {
         send(&mut app, KeyCode::Char('~'), KeyModifiers::NONE);
     }
     let field = &app.prompt.as_ref().unwrap().field;
     assert_eq!((field.text.as_str(), field.cursor), ("wRite brief", 2));
     let mut app = with_keys(&db, "vim-typing = on");
-    press(&mut app, "r\x1b0i  \x1b$");
+    press(&mut app, "i\x1b0i  \x1b$");
     send(&mut app, KeyCode::Char('^'), KeyModifiers::NONE);
     assert_eq!(app.prompt.as_ref().unwrap().field.cursor, 2);
 
     let mut app = with_keys(&db, "vim-typing = on");
-    press(&mut app, "r\x1b\x1b");
+    press(&mut app, "i\x1b\x1b");
     assert!(app.prompt.is_none() && app.outbox.is_empty());
-    press(&mut app, "r\x1b0cwRead\x1b\n");
+    press(&mut app, "i\x1b0cwRead\x1b\n");
     assert_eq!(only_url(&app), update("BRIEF", "title=Read%20brief"));
     // One escape still closes Quick Find.
     press(&mut app, "/x\x1b");

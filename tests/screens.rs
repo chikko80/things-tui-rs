@@ -33,7 +33,7 @@ fn today_looks_like_the_original() {
         column(brief, "☐")
     );
     assert!(line(&lines, "☑  Outline").contains("   ☑"));
-    assert!(lines[23].starts_with(" o New  space Done  r Rename"));
+    assert!(lines[23].starts_with(" o New  space Done  i Rename"));
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn vims_normal_mode_shows() {
     let db = Db::new();
     let mut app = app(&db);
     app.keys = Keymap::parse("vim-typing = on").unwrap();
-    press(&mut app, "r");
+    press(&mut app, "i");
     assert!(!screen(&mut app, 110, 24).concat().contains("NORMAL"));
     press(&mut app, "\x1b");
     assert!(screen(&mut app, 110, 24)[11].ends_with(" NORMAL"));
@@ -100,7 +100,7 @@ fn your_own_keys_show_up_on_screen() {
     let mut app = app(&db);
     app.keys = Keymap::parse("new = a\ndone =\nfold = zz\nhelp = H").unwrap();
     let footer = screen(&mut app, 110, 24).pop().unwrap();
-    assert!(footer.starts_with(" a New  r Rename"), "{footer}");
+    assert!(footer.starts_with(" a New  i Rename"), "{footer}");
     assert!(footer.contains("s Schedule…  g Go to…"), "{footer}");
     press(&mut app, "z");
     assert!(screen(&mut app, 110, 24)[22].contains("z …  z fold/unfold"));
@@ -172,7 +172,7 @@ fn any_size_draws_in_every_state() {
         "?",
         "K",
         "m",
-        "r",
+        "i",
         "sd",
         "gu ",
         "b",

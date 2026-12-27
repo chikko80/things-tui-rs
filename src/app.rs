@@ -2182,6 +2182,7 @@ impl App {
                 "today, tmw, fri, +3, evening, someday, 2026-11-15, or with a time: tmw@10:00"
             }
             Ask::Deadline(_) => "tmw, fri, +3 or 2026-11-15",
+            Ask::New => "leave empty for a line",
             _ => "",
         };
         let field = Field::new(value.into());
@@ -2261,7 +2262,7 @@ impl App {
     }
 
     fn answer(&mut self, ask: Ask, text: String) {
-        if text.is_empty() && !matches!(ask, Ask::Tags(_)) {
+        if text.is_empty() && !matches!(ask, Ask::Tags(_) | Ask::New) {
             return;
         }
         let action = match ask {
@@ -2284,13 +2285,17 @@ impl App {
                     if let Target::Heading { heading, .. } = &target {
                         self.unfold(heading);
                     }
+                    let message = match text.as_str() {
+                        "" => "Added a line".into(),
+                        _ => format!("Added '{text}'"),
+                    };
                     let step = self.removal(Kind::Todo, &text);
-                    self.remember(&format!("Added '{text}'"), step);
+                    self.remember(&message, step);
                     self.outbox
                         .push(Write::Url(writes::add_todo(&text, &target)));
                     self.edits.add(&self.base, &text, &target, Instant::now());
                     self.rebuild();
-                    self.notify(Level::Info, format!("Added '{text}'"));
+                    self.notify(Level::Info, message);
                 }
             }
             Ask::Rename(item) => {

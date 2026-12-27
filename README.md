@@ -45,7 +45,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 | `gx` | Show the item in the Things app |
 | `o` / `n` | New to-do in the current list, or under the heading you are at. On an area in the sidebar: new project in it |
 | `O` | New heading at the top of the current project |
-| `r` | Rename |
+| `i` | Rename |
 | `enter` | Open a project, or rename a to-do |
 | `space` or `x` / `X` | Done (again to reopen) / cancel |
 | `yy` | Copy, to paste with `p` as often as you like |
@@ -75,7 +75,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 
 Folded areas and headings stay folded after a restart. They are kept in `~/Library/Application Support/things-tui-rs/folded-areas`.
 
-An open to-do without a title is shown as a line, to split up a list. If it has notes, a checklist, tags or a deadline, it shows as "(untitled)" instead.
+An open to-do without a title is shown as a line, to split up a list. To add one, press `o` and then `enter` without typing anything. If it has notes, a checklist, tags or a deadline, it shows as "(untitled)" instead.
 
 ### Your own keys
 
