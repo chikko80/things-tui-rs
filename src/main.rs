@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 
 use things_rs::writes::SystemSender;
-use things_rs::{keys, model, runtime};
+use things_rs::{keys, model, runtime, style};
 
 const HELP: &str = "Terminal UI for Things 3.
 
@@ -46,6 +46,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(on) = keymap.nerd_icons {
+        style::use_nerd_icons(on);
+    }
     let Some(path) = model::database_path() else {
         eprintln!(
             "Couldn't find the Things 3 database. This runs on the Mac where Things is \

@@ -22,8 +22,8 @@ fn today_looks_like_the_original() {
     let mut app = app(&db);
     let lines = screen(&mut app, 110, 24);
     println!("{}", lines.join("\n"));
-    assert!(lines[1].starts_with(" ▀█▀ █ █ ▀█▀"));
-    assert!(lines[1].contains("★ Today   4 items"));
+    assert!(lines[1].starts_with("  ⊟  Inbox"));
+    assert!(lines[1].contains("★  Today   4 items"));
     let brief = line(&lines, "☐  Write brief  Launch");
     assert!(brief.contains("⚑ 2 days left  ≡ 1/2"));
     assert!(line(&lines, "Buy milk").contains("#errand #chores"));
@@ -33,7 +33,7 @@ fn today_looks_like_the_original() {
         column(brief, "☐")
     );
     assert!(line(&lines, "☑  Outline").contains("   ☑"));
-    assert!(lines[23].starts_with(" o New  space Done  i Rename"));
+    assert!(lines[23].starts_with("  o New  space Done  i Rename"));
 }
 
 #[test]
@@ -44,7 +44,7 @@ fn sequences_use_the_bottom_line_and_prompts_the_middle() {
     let lines = screen(&mut app, 110, 24);
     assert_eq!(
         lines[22],
-        " › s …  t today  e evening  a anytime  s someday  d date…"
+        "  s …  t today  e evening  a anytime  s someday  d date…"
     );
     press(&mut app, "d");
     let lines = screen(&mut app, 110, 24);
@@ -54,10 +54,10 @@ fn sequences_use_the_bottom_line_and_prompts_the_middle() {
         13
     );
     assert_eq!(column(&lines[13], "today, tmw"), 13);
-    assert!(lines[13].ends_with("tmw@10:00"), "the whole hint fits");
-    assert_eq!(lines[22], " ›");
+    assert!(lines[13].contains("tmw@10:00 "), "the whole hint fits");
+    assert_eq!(lines[22], "");
     press(&mut app, "tmw");
-    assert!(screen(&mut app, 110, 24)[13].ends_with("   tmw"));
+    assert!(screen(&mut app, 110, 24)[13].contains("│  tmw "));
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn vims_normal_mode_shows() {
     press(&mut app, "i");
     assert!(!screen(&mut app, 110, 24).concat().contains("NORMAL"));
     press(&mut app, "\x1b");
-    assert!(screen(&mut app, 110, 24)[11].ends_with(" NORMAL"));
+    assert!(screen(&mut app, 110, 24)[11].contains(" NORMAL "));
 }
 
 #[test]
@@ -100,7 +100,7 @@ fn your_own_keys_show_up_on_screen() {
     let mut app = app(&db);
     app.keys = Keymap::parse("new = a\ndone =\nfold = zz\nhelp = H").unwrap();
     let footer = screen(&mut app, 110, 24).pop().unwrap();
-    assert!(footer.starts_with(" a New  i Rename"), "{footer}");
+    assert!(footer.starts_with("  a New  i Rename"), "{footer}");
     assert!(footer.contains("s Schedule…  g Go to…"), "{footer}");
     press(&mut app, "z");
     assert!(screen(&mut app, 110, 24)[22].contains("z …  z fold/unfold"));
@@ -180,13 +180,17 @@ fn a_projects_circle_fills_up() {
         let mut app = App::new(db.load());
         press(&mut app, "gplaunch\n");
         let lines = screen(&mut app, 110, 40);
-        let entry = format!(" {icon}  Launch");
+        let entry = format!("  {icon}  Launch");
         assert!(
             lines.iter().any(|l| l.starts_with(&entry)),
             "{done}: {}",
             lines.join("\n")
         );
-        assert!(lines[1].contains(&format!("{icon} Launch")), "{}", lines[1]);
+        assert!(
+            lines[1].contains(&format!("{icon}  Launch   ")),
+            "{}",
+            lines[1]
+        );
         // Also as a row, in its details, in Quick Find and in the move list.
         for (keys, count) in [("gpwork\n", 3), ("/laun", 1), ("\x1bgtm", 1)] {
             press(&mut app, keys);
@@ -263,10 +267,10 @@ fn log_completed_is_at_the_bottom_of_the_sidebar() {
     press(&mut app, "hG");
     let lines = screen(&mut app, 110, 40);
     // Below it are only the command line and the key hints.
-    assert!(lines[37].starts_with(" ✔  Log Completed"), "{}", lines[37]);
+    assert!(lines[37].starts_with("▌ ✔  Log Completed"), "{}", lines[37]);
     // It stays there if the list is too long to fit.
     press(&mut app, "gg");
-    assert!(screen(&mut app, 110, 14)[11].starts_with(" ✔  Log Completed"));
+    assert!(screen(&mut app, 110, 14)[11].starts_with("  ✔  Log Completed"));
     press(&mut app, "G");
     line(&lines, "Press enter to move everything done");
     press(&mut app, "\n");
@@ -325,7 +329,7 @@ fn quick_find_and_deleting_a_heading_say_what_they_do() {
     line(&lines, "○  Launch  Work");
     line(&lines, "☐  Book venue  Launch › Prep");
     line(&lines, "Show all matches for “launch” as a list");
-    assert!(lines[39].starts_with(" enter Open"));
+    assert!(lines[39].starts_with("  enter Open"));
     press(&mut app, "\x1bgplaunch\njdd");
     let lines = screen(&mut app, 110, 40);
     line(&lines, "Delete heading 'Prep'? Its to-do stays.");
@@ -357,8 +361,9 @@ fn an_empty_to_do_is_a_line() {
     db.run("UPDATE TMTask SET title = '' WHERE uuid = 'VENUE'", []);
     let mut app = app(&db);
     let lines = screen(&mut app, 110, 24);
-    let divider = line(&lines, "──────────");
-    assert!(!divider.contains('☐'));
+    // Headings have a line too, but after their title.
+    let divider = |l: &String| l.contains("│    ──────────");
+    assert!(lines.iter().any(divider));
     assert!(!lines.iter().any(|l| l.contains("(untitled)  ")));
     // It is still a to-do: the cursor stops there.
     press(&mut app, "j");
@@ -372,5 +377,35 @@ fn an_empty_to_do_is_a_line() {
     let mut app = common::app(&db);
     let lines = screen(&mut app, 110, 24);
     assert!(line(&lines, "(untitled)").contains("☐  (untitled) ✎"));
-    assert!(!lines.iter().any(|l| l.contains("──────────")));
+    assert!(!lines.iter().any(divider));
+}
+
+#[test]
+fn the_terminals_own_background_can_show_through() {
+    use ratatui::style::Color;
+    use things_rs::style::{BG, SIDEBAR};
+    let db = Db::new();
+    for (settings, keys, own) in [
+        ("", "", true),
+        ("theme = things", "?", true),
+        ("theme = terminal", "", false),
+        ("theme = terminal", "?", false),
+        ("theme = terminal", "i", false),
+    ] {
+        let mut app = app(&db);
+        app.keys = Keymap::parse(settings).unwrap();
+        press(&mut app, keys);
+        let mut terminal = Terminal::new(TestBackend::new(110, 40)).unwrap();
+        terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+        let cells = &terminal.backend().buffer().content;
+        let has = |colour: Color| cells.iter().any(|c| c.bg == colour);
+        assert_eq!(has(BG) || has(SIDEBAR), own, "{settings:?} {keys:?}");
+        assert_eq!(has(Color::Reset), !own, "{settings:?} {keys:?}");
+    }
+    assert!(Keymap::parse("theme = blue").is_err());
+    assert!(Keymap::parse("icons = big").is_err());
+    assert_eq!(
+        Keymap::parse("icons = nerd").unwrap().nerd_icons,
+        Some(true)
+    );
 }

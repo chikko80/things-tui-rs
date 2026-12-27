@@ -15,20 +15,20 @@ const fn rgb(hex: u32) -> Color {
     Color::Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-pub const BG: Color = rgb(0x1c1d1f);
-pub const SIDEBAR: Color = rgb(0x242528);
-pub const TOAST: Color = rgb(0x35363a);
-pub const RULE: Color = rgb(0x3a3b40);
-pub const FG: Color = rgb(0xe6e6e8);
-pub const MUTED: Color = rgb(0x8e8e93);
-pub const FAINT: Color = rgb(0x5c5d62);
-pub const BLUE: Color = rgb(0x0a84ff);
+pub const BG: Color = rgb(0x22262d);
+pub const SIDEBAR: Color = rgb(0x1d2026);
+pub const TOAST: Color = rgb(0x3a4049);
+pub const RULE: Color = rgb(0x48505d);
+pub const FG: Color = rgb(0xe6e8eb);
+pub const MUTED: Color = rgb(0x8f97a3);
+pub const FAINT: Color = rgb(0x737c8a);
+pub const BLUE: Color = rgb(0x5ca5ff);
 pub const RED: Color = rgb(0xff453a);
 pub const AMBER: Color = rgb(0xffb340);
 pub const GREEN: Color = rgb(0x34c759);
 pub const YELLOW: Color = rgb(0xffd60a);
 const EVENING: Color = rgb(0x9fb4ef);
-const PROJECT: Color = rgb(0x5e9cff);
+const PROJECT: Color = BLUE;
 const AREA: Color = rgb(0xa1a1a6);
 const TAG: Color = rgb(0xd1d1d6);
 
@@ -55,6 +55,10 @@ pub struct Icons {
     pub canceled: &'static str,
     pub project_done: &'static str,
     pub project_canceled: &'static str,
+    /// Circles from empty to full.
+    pub pies: [&'static str; 5],
+    /// Between an icon and its text inside a row.
+    pub gap: &'static str,
 }
 
 const UNICODE: Icons = Icons {
@@ -80,36 +84,53 @@ const UNICODE: Icons = Icons {
     canceled: "☒",
     project_done: "●",
     project_canceled: "⊘",
+    pies: ["○", "◔", "◑", "◕", "●"],
+    gap: " ",
 };
 
-/// Nerd Font glyphs, for THINGS_TUI_ICONS=nerd.
+/// The Material Design icons of the Nerd Fonts. Most fonts draw them two
+/// columns wide, over the space after them.
 const NERD: Icons = Icons {
-    inbox: "\u{f01c}",
-    today: "\u{f005}",
-    evening: "\u{f186}",
-    upcoming: "\u{f073}",
-    anytime: "\u{f5fd}",
-    someday: "\u{f187}",
-    logbook: "\u{f14a}",
-    trash: "\u{f1f8}",
-    area: "\u{f1b2}",
-    project: "\u{f1ce}",
-    search: "\u{f002}",
-    deadline: "\u{f024}",
-    checklist: "\u{f0ae}",
-    notes: "\u{f15c}",
-    reminder: "\u{25f7}",
-    heading: "\u{f0da}",
-    repeat: "\u{21bb}",
-    todo: "\u{f096}",
-    done: "\u{f14a}",
-    canceled: "\u{f2d3}",
-    project_done: "\u{25cf}",
-    project_canceled: "\u{2298}",
+    inbox: "\u{f0687}",
+    today: "\u{f04ce}",
+    evening: "\u{f0594}",
+    upcoming: "\u{f0e17}",
+    anytime: "\u{f0328}",
+    someday: "\u{f003c}",
+    logbook: "\u{f14f3}",
+    trash: "\u{f0a79}",
+    area: "\u{f01a7}",
+    project: "\u{f0a9f}",
+    search: "\u{f0349}",
+    deadline: "\u{f023b}",
+    checklist: "\u{f0756}",
+    notes: "\u{f09a8}",
+    reminder: "\u{f009a}",
+    heading: "\u{f0142}",
+    repeat: "\u{f0456}",
+    todo: "\u{f0131}",
+    done: "\u{f0132}",
+    canceled: "\u{f0157}",
+    project_done: "\u{f0aa5}",
+    project_canceled: "\u{f0159}",
+    pies: [
+        "\u{f0766}",
+        "\u{f0a9f}",
+        "\u{f0aa1}",
+        "\u{f0aa3}",
+        "\u{f0aa5}",
+    ],
+    gap: "  ",
 };
+
+static NERDY: OnceLock<bool> = OnceLock::new();
+
+/// Call before anything is drawn; without it, THINGS_TUI_ICONS decides.
+pub fn use_nerd_icons(on: bool) {
+    let _ = NERDY.set(on);
+}
 
 pub fn icons() -> &'static Icons {
-    static NERDY: OnceLock<bool> = OnceLock::new();
     let nerdy = NERDY.get_or_init(|| {
         std::env::var("THINGS_TUI_ICONS").is_ok_and(|v| v.eq_ignore_ascii_case("nerd"))
     });
@@ -170,13 +191,6 @@ pub fn truncate(spans: Spans, max: usize) -> Spans {
     out
 }
 
-/// "THINGS 3", drawn with half blocks. 31 columns wide.
-pub const LOGO: [&str; 3] = [
-    "▀█▀ █ █ ▀█▀ █▄ █ ▄▀▀▀ ▄▀▀   ▀▀█",
-    " █  █▀█  █  █ ▀█ █ ▀█  ▀▄    ▀█",
-    " ▀  ▀ ▀ ▀▀▀ ▀  ▀  ▀▀▀ ▀▀    ▀▀▀",
-];
-
 pub fn list_icon(key: &Key) -> Span<'static> {
     let i = icons();
     let (icon, colour) = match key {
@@ -200,11 +214,11 @@ pub fn list_icon(key: &Key) -> Span<'static> {
 /// A circle that fills up as the project gets done. Only an untouched project
 /// is empty, and only a finished one full.
 fn pie((done, all): (usize, usize)) -> &'static str {
-    match done {
-        0 => "○",
-        _ if done == all => "●",
-        _ => ["◔", "◑", "◕"][((done * 8 / all).saturating_sub(1) / 2).min(2)],
-    }
+    icons().pies[match done {
+        0 => 0,
+        _ if done == all => 4,
+        _ => 1 + ((done * 8 / all).saturating_sub(1) / 2).min(2),
+    }]
 }
 
 pub fn source_icon(source: &Source) -> Span<'static> {
@@ -278,6 +292,10 @@ pub fn row_title(item: &Item) -> Spans {
     spans
 }
 
+fn labelled(icon: &str, text: &str) -> String {
+    format!("{icon}{}{text}", icons().gap)
+}
+
 fn short_day(date: NaiveDate) -> String {
     let now = today();
     let format = match (date - now).num_days() {
@@ -303,10 +321,7 @@ fn deadline_label(date: NaiveDate) -> String {
 }
 
 fn deadline_badge(date: NaiveDate) -> Span<'static> {
-    let badge = span(
-        format!("{} {}", icons().deadline, deadline_label(date)),
-        RED,
-    );
+    let badge = span(labelled(icons().deadline, &deadline_label(date)), RED);
     match (date - today()).num_days() {
         ..=0 => badge.bold(),
         1..=7 => badge,
@@ -339,10 +354,7 @@ pub fn row_info(item: &Item, list: &Key) -> Spans {
         if start == now && !is(Builtin::Today) {
             parts.push(builtin_icon(Builtin::Today));
         } else if start > now && !is(Builtin::Upcoming) {
-            parts.push(span(
-                format!("{} {}", icons().upcoming, short_day(start)),
-                MUTED,
-            ));
+            parts.push(span(labelled(icons().upcoming, &short_day(start)), MUTED));
         }
     }
     parts.extend(item.deadline.map(deadline_badge));
@@ -353,7 +365,10 @@ pub fn row_info(item: &Item, list: &Key) -> Spans {
             .filter(|c| c.status == Status::Completed)
             .count();
         parts.push(span(
-            format!("{} {done}/{}", icons().checklist, item.checklist.len()),
+            labelled(
+                icons().checklist,
+                &format!("{done}/{}", item.checklist.len()),
+            ),
             MUTED,
         ));
     }
@@ -403,7 +418,7 @@ pub fn group_heading(label: &str, list: &Key) -> Span<'static> {
 
 pub fn banner(label: &str, list: &Key, icon: Span, count: usize) -> Line<'static> {
     let mut spans = vec![
-        Span::styled(format!(" {} ", icon.content), icon.style.bold()),
+        Span::styled(format!(" {}  ", icon.content), icon.style.bold()),
         bold(label, FG),
     ];
     if *list != Key::LogCompleted {
@@ -421,7 +436,7 @@ pub fn sidebar_entry(source: &Source, note: String, max: usize) -> Spans {
     };
     let room = max.saturating_sub(if note.is_empty() { 0 } else { note.width() + 1 });
     let mut spans = truncate(
-        vec![Span::raw(" "), source_icon(source), Span::raw("  "), name],
+        vec![Span::raw("  "), source_icon(source), Span::raw("  "), name],
         room,
     );
     if !note.is_empty() {

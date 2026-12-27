@@ -1,18 +1,18 @@
-//! Drawing. Flat like Things: one background, a lighter sidebar, no boxes.
+//! Drawing. Flat like Things: one background, a darker sidebar, thin lines.
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Clear, Paragraph, Widget, Wrap};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Widget, Wrap};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{
     App, Confirm, Field, Focus, Key, Level, ListRow, MovePicker, Popup, Prompt, Source, Toast,
 };
 use crate::finder::Finder;
-use crate::keys;
+use crate::keys::{self, Theme};
 use crate::model::{Item, Kind, Snapshot};
 use crate::style::{self, AMBER, BG, BLUE, FAINT, FG, MUTED, RED, RULE, SIDEBAR, Spans};
 
@@ -38,6 +38,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_main(frame, app, main);
     draw_command(frame, app, command);
     draw_footer(frame, app, footer);
+    let inherit = app.keys.theme == Theme::Terminal;
+    if inherit {
+        clear_background(frame.buffer_mut());
+    }
     if app.popup.is_some() {
         dim(frame.buffer_mut(), screen);
         draw_popup(frame, app, screen);
@@ -46,8 +50,21 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         dim(frame.buffer_mut(), screen);
         draw_prompt(frame, prompt, screen);
     }
+    if inherit {
+        clear_background(frame.buffer_mut());
+    }
     if let Some(toast) = &app.toast {
         draw_toast(frame, toast, panes);
+    }
+}
+
+/// Let the terminal's own background show through.
+/// shortcut: the text colours are for dark terminals, add light ones if someone asks.
+fn clear_background(buffer: &mut Buffer) {
+    for cell in &mut buffer.content {
+        if cell.bg == BG || cell.bg == SIDEBAR {
+            cell.bg = Color::Reset;
+        }
     }
 }
 
@@ -57,12 +74,27 @@ fn put(buffer: &mut Buffer, area: Rect, x: u16, y: u16, spans: Spans) {
     }
 }
 
-fn selection(focused: bool, background: Color) -> Style {
-    Style::new().bg(style::blend(
-        BLUE,
-        background,
-        if focused { 45 } else { 25 },
-    ))
+/// Mark the line of `area` at `y` as selected, with a bar in front if the
+/// cursor is there.
+fn select(buffer: &mut Buffer, area: Rect, y: u16, cursor: bool) {
+    let line = Rect {
+        y,
+        height: 1,
+        ..area
+    };
+    let colour = style::blend(BLUE, BG, if cursor { 28 } else { 18 });
+    buffer.set_style(line, Style::new().bg(colour));
+    if cursor {
+        let bar = Span::styled("▌", Style::new().fg(AMBER));
+        put(buffer, area, area.x, y, vec![bar]);
+    }
+}
+
+/// A thin line from `x` to just before the right edge.
+fn rule(buffer: &mut Buffer, area: Rect, x: u16, y: u16, colour: Color) {
+    let width = area.right().saturating_sub(4).saturating_sub(x);
+    let line = Span::styled("─".repeat(width as usize), Style::new().fg(colour));
+    put(buffer, area, x, y, vec![line]);
 }
 
 /// Scroll just enough to keep `row` in view.
@@ -76,14 +108,19 @@ fn follow(scroll: usize, row: usize, height: usize, total: usize) -> usize {
 fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(Block::new().style(Style::new().bg(SIDEBAR)), area);
     let buffer = frame.buffer_mut();
-    for (n, line) in style::LOGO.iter().enumerate() {
-        let logo = Span::styled(*line, Style::new().fg(AMBER).bold());
-        put(buffer, area, area.x + 1, area.y + 1 + n as u16, vec![logo]);
+    let edge = area.right().saturating_sub(1);
+    for y in area.y..area.bottom() {
+        let line = Span::styled("│", Style::new().fg(RULE));
+        put(buffer, area, edge, y, vec![line]);
     }
+    let area = Rect {
+        width: area.width.saturating_sub(1),
+        ..area
+    };
     let list = Rect {
-        y: area.y + 5,
+        y: area.y + 1,
         // Leaves a blank line and the button at the bottom.
-        height: area.height.saturating_sub(7),
+        height: area.height.saturating_sub(3),
         ..area
     };
     let button = Rect {
@@ -119,12 +156,7 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         let entry = style::sidebar_entry(source, note, 32);
         put(buffer, area, area.x, y, entry);
         if Some(n) == selected {
-            let line = Rect {
-                y,
-                height: 1,
-                ..area
-            };
-            buffer.set_style(line, selection(app.focus == Focus::Sidebar, SIDEBAR));
+            select(buffer, area, y, app.focus == Focus::Sidebar);
         }
     }
 }
@@ -241,21 +273,16 @@ fn draw_list(buffer: &mut Buffer, app: &mut App, area: Rect) {
             ListRow::Heading(n) => {
                 let label = app.groups[*n].label.as_deref().unwrap_or_default();
                 let heading = vec![style::group_heading(label, &app.current)];
+                let end = title_x + style::width(&heading) as u16 + 1;
                 put(buffer, area, title_x, y, heading);
+                rule(buffer, area, end, y, RULE);
             }
             ListRow::Item(n) => {
                 let (group, item) = items[*n];
                 let selected = app.selection().is_some_and(|s| s.contains(n));
                 if *n == app.cursor || selected {
-                    let line = Rect {
-                        y,
-                        height: 1,
-                        ..area
-                    };
-                    buffer.set_style(
-                        line,
-                        selection(app.focus == Focus::List && *n == app.cursor, BG),
-                    );
+                    let cursor = app.focus == Focus::List && *n == app.cursor;
+                    select(buffer, area, y, cursor);
                 }
                 if item.kind == Kind::Heading {
                     let count = app.heading_count(&item.uuid);
@@ -269,13 +296,13 @@ fn draw_list(buffer: &mut Buffer, app: &mut App, area: Rect) {
                     let heading = vec![style::group_heading(&item.title, &app.current)];
                     let mut heading = style::truncate(heading, room);
                     heading.push(Span::styled(count, Style::new().fg(MUTED)));
+                    let end = title_x + style::width(&heading) as u16 + 1;
                     put(buffer, area, title_x, y, heading);
+                    rule(buffer, area, end, y, RULE);
                     continue;
                 }
                 if item.is_divider() {
-                    let width = area.width.saturating_sub(8) as usize;
-                    let line = Span::styled("─".repeat(width), Style::new().fg(FAINT));
-                    put(buffer, area, title_x, y, vec![line]);
+                    rule(buffer, area, title_x, y, FAINT);
                     continue;
                 }
                 let mut title = style::truncate(style::row_title(item), title_width);
@@ -413,14 +440,10 @@ fn wrapped_height(lines: &[Line], width: u16) -> usize {
 }
 
 fn draw_command(frame: &mut Frame, app: &App, area: Rect) {
-    let mut spans = vec![Span::styled("› ", Style::new().fg(FAINT))];
     if !app.pending.is_empty() {
-        spans.push(Span::styled(
-            app.keys.hint(&app.pending),
-            Style::new().fg(MUTED),
-        ));
+        let hint = Span::styled(app.keys.hint(&app.pending), Style::new().fg(MUTED));
+        put(frame.buffer_mut(), area, area.x + 2, area.y, vec![hint]);
     }
-    put(frame.buffer_mut(), area, area.x + 1, area.y, spans);
 }
 
 /// The text being typed, scrolled sideways to keep the cursor in view.
@@ -458,9 +481,9 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             format!(" {key}"),
             Style::new().fg(AMBER).bold(),
         ));
-        spans.push(Span::styled(format!(" {label} "), Style::new().fg(FG)));
+        spans.push(Span::styled(format!(" {label} "), Style::new().fg(MUTED)));
     }
-    put(frame.buffer_mut(), area, area.x, area.y, spans);
+    put(frame.buffer_mut(), area, area.x + 1, area.y, spans);
 }
 
 // -- pop-ups ----------------------------------------------------------------------
@@ -480,7 +503,11 @@ fn panel(frame: &mut Frame, screen: Rect, width: u16, height: u16) -> Rect {
         Constraint::Length(height.min(screen.height)),
     );
     frame.render_widget(Clear, area);
-    frame.render_widget(Block::new().style(Style::new().bg(SIDEBAR).fg(FG)), area);
+    let frame_line = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(FAINT))
+        .style(Style::new().bg(BG).fg(FG));
+    frame.render_widget(frame_line, area);
     area.inner(Margin::new(3, 1))
 }
 
@@ -652,12 +679,13 @@ fn draw_picker(
     let scroll = follow(0, selected, list.height as usize, rows.len());
     for (y, (n, row)) in (list.y..list.bottom()).zip(rows.enumerate().skip(scroll)) {
         if n == selected {
-            let line = Rect {
-                y,
-                height: 1,
+            // Reaches into the margin, so the bar isn't on the icon.
+            let wide = Rect {
+                x: list.x.saturating_sub(2),
+                width: list.width + 4,
                 ..list
             };
-            buffer.set_style(line, selection(true, SIDEBAR));
+            select(buffer, wide.intersection(buffer.area), y, true);
         }
         let row = style::truncate(row, list.width as usize);
         put(buffer, list, list.x, y, row);

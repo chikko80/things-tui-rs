@@ -169,6 +169,8 @@ pub const COMMANDS: &[Command] = &[
 const VIM: &str = "vim-typing";
 /// The one for the program to write notes and checklists in.
 const EDITOR: &str = "editor";
+const THEME: &str = "theme";
+const ICONS: &str = "icons";
 
 /// One key press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -277,11 +279,23 @@ pub enum Match {
     Nothing,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Theme {
+    /// Dark like Things.
+    #[default]
+    Things,
+    /// The terminal's own background.
+    Terminal,
+}
+
 pub struct Keymap {
     bindings: Vec<(Vec<Press>, &'static Command)>,
     /// Vim keys while typing text.
     pub vim: bool,
     pub editor: Option<String>,
+    pub theme: Theme,
+    /// Nerd Font icons, if the settings say anything about it.
+    pub nerd_icons: Option<bool>,
 }
 
 impl Default for Keymap {
@@ -297,6 +311,7 @@ impl Keymap {
     pub fn parse(settings: &str) -> Result<Keymap, String> {
         let mut own: Vec<(&str, Vec<Vec<Press>>)> = Vec::new();
         let (mut vim, mut editor) = (false, None);
+        let (mut theme, mut nerd_icons) = (Theme::default(), None);
         for (n, line) in settings.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -317,6 +332,22 @@ impl Keymap {
             }
             if name == EDITOR {
                 editor = Some(keys.trim().to_string()).filter(|e| !e.is_empty());
+                continue;
+            }
+            if name == THEME {
+                theme = match keys.trim() {
+                    "things" => Theme::Things,
+                    "terminal" => Theme::Terminal,
+                    _ => return Err(wrong(format!("'{THEME}' is things or terminal"))),
+                };
+                continue;
+            }
+            if name == ICONS {
+                nerd_icons = match keys.trim() {
+                    "nerd" => Some(true),
+                    "plain" => Some(false),
+                    _ => return Err(wrong(format!("'{ICONS}' is plain or nerd"))),
+                };
                 continue;
             }
             if !COMMANDS.iter().any(|c| c.0 == name) {
@@ -363,6 +394,8 @@ impl Keymap {
             bindings,
             vim,
             editor,
+            theme,
+            nerd_icons,
         })
     }
 
@@ -452,7 +485,9 @@ pub fn defaults() -> String {
     COMMANDS
         .iter()
         .map(|(name, keys, _, _)| format!("{name} = {keys}\n"))
-        .chain([format!("{VIM} = off\n{EDITOR} =\n")])
+        .chain([format!(
+            "{VIM} = off\n{EDITOR} =\n{THEME} = things\n{ICONS} = plain\n"
+        )])
         .collect()
 }
 

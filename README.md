@@ -6,7 +6,7 @@ It reads the Things database on your Mac, read-only, and changes things through 
 
 This is an unofficial project, not affiliated with Cultured Code.
 
-![The Today list, with the sidebar on the left and details below (made-up to-dos)](docs/screenshot.png)
+![The Today list, with the sidebar on the left and details below (made-up to-dos, with Nerd Font icons)](docs/screenshot.png)
 
 ## Install
 
@@ -24,7 +24,7 @@ To undo, to move items up and down, and to add or delete headings, you need Thin
 To run it in a floating window of your terminal, start it with `things-rs --popup`: `esc` then quits too, when there is nothing to cancel.
 
 - `THINGSDB`: path to the database, if it isn't in the usual place
-- `THINGS_TUI_ICONS=nerd`: use [Nerd Font](https://www.nerdfonts.com) icons
+- `THINGS_TUI_ICONS=nerd`: use [Nerd Font](https://www.nerdfonts.com) icons, see [Looks](#looks)
 
 ## Keys
 
@@ -98,6 +98,18 @@ delete =
 - `alt` is the Option key. If your terminal types a symbol instead, turn on its setting to use Option as Alt or Meta.
 - `things-rs --keys` lists all commands with their default keys.
 - Restart the app to use the new keys. `ctrl+c` always quits, and the keys inside pop-ups are fixed.
+
+### Looks
+
+Two more lines for the same file:
+
+```
+theme = terminal
+icons = nerd
+```
+
+- `theme = terminal` keeps the background of your terminal, also a see-through one. It is made for dark terminals. The default, `things`, is dark like Things.
+- `icons = nerd` shows nicer icons, like in the picture above. Your terminal needs a [Nerd Font](https://www.nerdfonts.com) for them. The default is `plain`.
 
 ### Your editor
 
