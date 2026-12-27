@@ -5,6 +5,7 @@ use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers};
 use things_rs::app::{App, Builtin, Focus, Key, Level, Popup};
 use things_rs::keys::{self, Keymap};
 use things_rs::model::{Kind, Status};
+use things_rs::state;
 use things_rs::writes::{self, ListName, Write};
 
 fn url(write: &Write) -> &str {
@@ -578,18 +579,51 @@ fn f_folds_the_area_you_are_in() {
 
 #[test]
 fn folds_survive_a_restart() {
-    use things_rs::folds;
     let folder = std::env::temp_dir().join(format!("things-rs-folds-{}", std::process::id()));
     let file = folder.join("folded-areas");
-    assert!(folds::load(&file).is_empty());
+    assert!(state::load_folds(&file).is_empty());
     let db = Db::new();
     let mut first = app(&db);
     press(&mut first, "gpwork\nf");
-    folds::save(&file, &first.folded).unwrap();
+    state::save_folds(&file, &first.folded).unwrap();
     let mut second = app(&db);
-    second.folded = folds::load(&file);
+    second.folded = state::load_folds(&file);
     assert_eq!(second.folded, first.folded);
     assert!(!in_sidebar(&second, &Key::Project("PROJ-LAUNCH".into())));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn the_last_list_opens_after_a_restart() {
+    let folder = std::env::temp_dir().join(format!("things-rs-page-{}", std::process::id()));
+    let file = folder.join("last-page");
+    assert_eq!(state::load_page(&file), None);
+    let db = Db::new();
+    let restart = |page: &Key| {
+        state::save_page(&file, page).unwrap();
+        let mut app = App::new(Default::default());
+        app.loading = true;
+        app.start_at(state::load_page(&file).unwrap());
+        app.set_snapshot(db.load());
+        app
+    };
+    let mut first = app(&db);
+    let pages: Vec<Key> = first.sources.iter().map(|s| s.key.clone()).collect();
+    for page in pages.iter().filter(|p| **p != Key::LogCompleted) {
+        first.start_at(page.clone());
+        let second = restart(page);
+        assert_eq!(second.current, *page);
+        assert_eq!(
+            (&second.label, shown(&second)),
+            (&first.label, shown(&first))
+        );
+    }
+    // A search isn't a list to come back to.
+    let last = restart(&Key::Search("x".into()));
+    assert_eq!(Some(&last.current), pages.iter().rev().nth(1));
+    let gone = restart(&Key::Project("GONE".into()));
+    assert_eq!(gone.current, Key::Builtin(Builtin::Today));
+    assert_eq!(gone.label, "Today");
     std::fs::remove_dir_all(folder).unwrap();
 }
 

@@ -73,7 +73,7 @@ After `g`, `s`, `y` or `d` the bottom line lists what can follow; any other key 
 
 `u` takes back everything but **Log Completed**, until you quit. It doesn't see changes made in the Things app itself.
 
-Folded areas and headings stay folded after a restart. They are kept in `~/Library/Application Support/things-tui-rs/folded-areas`.
+The app opens the list you had open last, and folded areas and headings stay folded. This is kept in `~/Library/Application Support/things-tui-rs`.
 
 An open to-do without a title is shown as a line, to split up a list. To add one, press `o` and then `enter` without typing anything. If it has notes, a checklist, tags or a deadline, it shows as "(untitled)" instead.
 

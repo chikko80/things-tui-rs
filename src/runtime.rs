@@ -23,9 +23,9 @@ use ratatui::crossterm::{cursor, execute, queue};
 
 use crate::app::{App, Level};
 use crate::edits::HOLD;
-use crate::folds;
 use crate::keys::Keymap;
 use crate::model::{self, Snapshot};
+use crate::state;
 use crate::ui;
 use crate::writes::{self, Write as Change};
 
@@ -193,10 +193,15 @@ pub fn run(
     app.loading = true;
     app.keys = keys;
     app.esc_quits = esc_quits;
-    let folds_file = folds::path();
+    let folds_file = state::path("folded-areas");
     if let Some(file) = &folds_file {
-        app.folded = folds::load(file);
+        app.folded = state::load_folds(file);
     }
+    let page_file = state::path("last-page");
+    if let Some(page) = page_file.as_deref().and_then(state::load_page) {
+        app.start_at(page);
+    }
+    let mut page = app.current.clone();
     let mut dirty = true;
     while !app.quit {
         if dirty {
@@ -230,10 +235,20 @@ pub fn run(
         }
         if std::mem::take(&mut app.folds_changed)
             && let Some(file) = &folds_file
-            && let Err(e) = folds::save(file, &app.folded)
+            && let Err(e) = state::save_folds(file, &app.folded)
         {
             app.notify(Level::Error, format!("Couldn't remember the folds: {e}"));
             dirty = true;
+        }
+        // Right away and not when quitting: closing the window kills the app.
+        if app.current != page {
+            page = app.current.clone();
+            if let Some(file) = &page_file
+                && let Err(e) = state::save_page(file, &page)
+            {
+                app.notify(Level::Error, format!("Couldn't remember the list: {e}"));
+                dirty = true;
+            }
         }
         if std::mem::take(&mut app.wants_reload) {
             let _ = reload.send(Request::Reload);

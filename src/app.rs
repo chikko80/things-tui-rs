@@ -34,6 +34,18 @@ pub enum Builtin {
     Trash,
 }
 
+impl Builtin {
+    const ALL: [Self; 7] = [
+        Self::Inbox,
+        Self::Today,
+        Self::Upcoming,
+        Self::Anytime,
+        Self::Someday,
+        Self::Logbook,
+        Self::Trash,
+    ];
+}
+
 /// Something the main pane can show.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
@@ -46,6 +58,28 @@ pub enum Key {
 }
 
 impl Key {
+    /// How a list is saved, to open it again after a restart.
+    pub fn line(&self) -> Option<String> {
+        Some(match self {
+            Key::Builtin(list) => format!("{list:?}"),
+            Key::Project(uuid) => format!("project {uuid}"),
+            Key::Area(uuid) => format!("area {uuid}"),
+            Key::Search(_) | Key::LogCompleted => return None,
+        })
+    }
+
+    pub fn from_line(line: &str) -> Option<Self> {
+        match line.split_once(' ') {
+            Some(("project", uuid)) => Some(Key::Project(uuid.into())),
+            Some(("area", uuid)) => Some(Key::Area(uuid.into())),
+            _ => {
+                let mut all = Builtin::ALL.into_iter();
+                all.find(|list| format!("{list:?}") == line)
+                    .map(Key::Builtin)
+            }
+        }
+    }
+
     /// Its name for the server, or `None` if you can't choose its order.
     fn sortable(&self) -> Option<ListName> {
         Some(match self {
@@ -414,9 +448,13 @@ impl App {
             return;
         }
         self.waiting = None;
-        self.loading = false;
+        let first = std::mem::take(&mut self.loading);
         self.base = snapshot;
         self.rebuild();
+        // The list that was open last time may be gone.
+        if first && !self.has_source(&self.current) {
+            self.start_at(Key::Builtin(Builtin::Today));
+        }
     }
 
     /// Lay the recent changes over the database and show the result.
@@ -694,6 +732,11 @@ impl App {
         };
         self.current = key;
         self.load_items(false);
+    }
+
+    /// Show a list when the app starts.
+    pub fn start_at(&mut self, page: Key) {
+        self.select_source(page, false);
     }
 
     fn has_source(&self, key: &Key) -> bool {
