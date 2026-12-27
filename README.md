@@ -2,11 +2,21 @@
 
 A fast, vim-like terminal UI for [Things 3](https://culturedcode.com/things) on the Mac, written in Rust with [Ratatui](https://ratatui.rs).
 
+![Moving around, adding a to-do, completing it, undo, Quick Find, picking a date, moving several to-dos, cut and paste, and the page with all keys](docs/demo.gif)
+
+The to-dos are made up. This look is `theme = terminal` with `icons = nerd` in a see-through terminal, see [Looks](#looks).
+
+**It is fast.** With 5,000 to-dos:
+
+- **14 ms** from start until your list is there
+- **about 1 ms** to switch lists
+- **under 1 ms** to move the cursor
+
+[How this was measured](#speed)
+
 It reads the Things database on your Mac, read-only, and changes things through the [Things URL scheme](https://culturedcode.com/things/help/url-scheme/) (and AppleScript, for deleting and logging completed items, and its local MCP server, for changing the order). It needs no Things Cloud login.
 
 This is an unofficial project, not affiliated with Cultured Code.
-
-![The Today list, with the sidebar on the left and details below (made-up to-dos, with Nerd Font icons)](docs/screenshot.png)
 
 ## Install
 
@@ -109,7 +119,7 @@ icons = nerd
 ```
 
 - `theme = terminal` keeps the background of your terminal, also a see-through one. It is made for dark terminals. The default, `things`, is dark like Things.
-- `icons = nerd` shows nicer icons, like in the picture above. Your terminal needs a [Nerd Font](https://www.nerdfonts.com) for them. The default is `plain`.
+- `icons = nerd` shows nicer icons, like in the demo above. Your terminal needs a [Nerd Font](https://www.nerdfonts.com) for them. The default is `plain`.
 
 ### Your editor
 
