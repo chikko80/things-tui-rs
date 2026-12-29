@@ -2380,7 +2380,9 @@ impl App {
 
     fn shift_start(&mut self, days: i64) {
         let Some(item) = self.editable() else { return };
-        let day = shifted(item.start_date, days).max(today());
+        // What started earlier is in Today, so count from today.
+        let from = item.start_date.max(Some(today()));
+        let day = shifted(from, days).max(today());
         let when = if day == today() {
             "today".into()
         } else {

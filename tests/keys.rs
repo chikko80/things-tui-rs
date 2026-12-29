@@ -437,15 +437,17 @@ fn an_empty_database_is_fine() {
 }
 
 #[test]
-fn a_past_start_date_never_moves_to_another_past_day() {
+fn a_past_start_date_moves_as_if_it_was_today() {
     let db = Db::new();
     db.run(
         "UPDATE TMTask SET startDate = ? WHERE uuid = 'BRIEF'",
         [packed(-3)],
     );
-    let mut app = app(&db);
-    press(&mut app, "jj]"); // sorted last by its older date
-    assert_eq!(only_url(&app), update("BRIEF", "when=today"));
+    for (key, when) in [("]", day(1).to_string()), ("[", "today".into())] {
+        let mut app = app(&db);
+        press(&mut app, &format!("jj{key}")); // sorted last by its older date
+        assert_eq!(only_url(&app), update("BRIEF", &format!("when={when}")));
+    }
 }
 
 #[test]

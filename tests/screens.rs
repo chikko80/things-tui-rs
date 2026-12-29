@@ -444,3 +444,38 @@ fn the_terminals_own_background_can_show_through() {
         Some(true)
     );
 }
+
+#[test]
+fn a_project_marks_what_is_in_today_since_an_earlier_day() {
+    let db = Db::new();
+    let yesterday = "UPDATE TMTask SET startDate = ? WHERE uuid = 'BRIEF'";
+    db.run(yesterday, [packed(-1)]);
+    let mut app = app(&db);
+    press(&mut app, "gplaunch\n");
+    // The sidebar has a star too, left of the title.
+    let starred = |lines: &[String]| {
+        let row = line(lines, "☐  Write brief");
+        row.split("Write brief").nth(1).unwrap().contains("★")
+    };
+    assert!(starred(&screen(&mut app, 110, 24)));
+    press(&mut app, "\n");
+    let stars = screen(&mut app, 110, 24)
+        .concat()
+        .matches("★  Today")
+        .count();
+    assert_eq!(stars, 2, "in the sidebar and in the details");
+}
+
+#[test]
+fn the_logbook_says_which_day_something_was_planned_for() {
+    let db = Db::new();
+    let planned = "UPDATE TMTask SET startDate = ? WHERE uuid = 'CALLED'";
+    db.run(planned, [packed(-5)]);
+    let mut app = app(&db);
+    press(&mut app, "gl\n");
+    assert_eq!(common::selected(&app), "CALLED");
+    let lines = screen(&mut app, 110, 24).concat();
+    assert_eq!(lines.matches("★  Today").count(), 1, "only in the sidebar");
+    let day = common::day(-5).format("%A %-d %B").to_string();
+    assert!(lines.contains(&day), "{day}");
+}

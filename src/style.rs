@@ -351,7 +351,7 @@ pub fn row_info(item: &Item, list: &Key) -> Spans {
     } else if item.evening && !is(Builtin::Today) {
         parts.push(span(icons().evening, EVENING));
     } else if let Some(start) = item.start_date {
-        if start == now && !is(Builtin::Today) {
+        if start <= now && !is(Builtin::Today) {
             parts.push(builtin_icon(Builtin::Today));
         } else if start > now && !is(Builtin::Upcoming) {
             parts.push(span(labelled(icons().upcoming, &short_day(start)), MUTED));
@@ -464,7 +464,10 @@ fn schedule(item: &Item) -> Option<(Span<'static>, String)> {
         return Some((span(icons().evening, EVENING), "This Evening".into()));
     }
     match (item.start_date, item.start) {
-        (Some(d), _) if d == now => Some((builtin_icon(Builtin::Today), "Today".into())),
+        // What started earlier stays in Today until it is done.
+        (Some(d), _) if d == now || d < now && item.status == Status::Open => {
+            Some((builtin_icon(Builtin::Today), "Today".into()))
+        }
         (Some(d), _) => {
             let format = if d.year() == now.year() {
                 "%A %-d %B"
